@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.5.2"
+VERSION = "2.6.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -784,6 +784,9 @@ class Engine:
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
+        self.dc_ring = Ring(SR, 2)    # Discord-Call (Stimmen deiner Freunde) -> Roblox
+        self.dc_vol = 1.0
+        self.dc_on = False
         self.preview = SfxPlayer()  # Vorhoeren beim Schneiden: nur Kopfhoerer, nicht Roblox
         self.peak = 0.0
         self.streams = []
@@ -867,18 +870,23 @@ class Engine:
                 # App-Sound (z. B. Spotify) wird beim Reden genauso leiser wie die Playlist
                 self.app_ring_last = self.app_ring.read(frames, int(SR * 0.15)) * self.app_vol * ramp
                 m = m + self.app_ring_last
+            dc = 0
+            if self.dc_on:
+                # Discord-Call: NICHT leiser machen, damit man deine Freunde immer versteht
+                dc = self.dc_ring.read(frames, int(SR * 0.15)) * self.dc_vol
 
-            mix = self.lim.process(m + v[:, None])
+            mix = self.lim.process(m + dc + v[:, None])
             self.peak = max(self.peak * 0.85, float(np.max(np.abs(mix))))
             if self.out_ch == 1:
                 outdata[:, 0] = mix.mean(axis=1)
             else:
                 outdata[:] = mix
-            if m_alt is not None:  # Kopfhoerer: Original statt Piepton
-                extra = self.sfx_last + (self.app_ring_last if self.app_on else 0)
-                mon = m_alt + extra + (v[:, None] if self.mon_voice else 0)
+            # Kopfhoerer: App-Sound und Discord hoerst du schon direkt aus der App -> nicht doppelt abspielen
+            voice = v[:, None] if self.mon_voice else 0
+            if m_alt is not None:  # Original statt Piepton
+                mon = m_alt + self.sfx_last + voice
             else:
-                mon = mix if self.mon_voice else m
+                mon = (m - self.app_ring_last) + voice
             self.mon_ring.write(mon * self.mon_vol + self.preview.render(frames))
         except Exception:
             outdata.fill(0)
@@ -997,6 +1005,29 @@ def list_audio_apps():
     except Exception:
         pass
     return sorted(apps, key=lambda a: a[1].lower())
+
+
+def find_discord_pid():
+    """PID des Discord-Prozesses, der gerade den Call-Ton abspielt (oder Haupt-Discord als Ersatz)."""
+    names = ("discord.exe", "discordptb.exe", "discordcanary.exe")
+    try:
+        from pycaw.pycaw import AudioUtilities
+        for sess in AudioUtilities.GetAllSessions():
+            p = sess.Process
+            if p is not None and p.name().lower() in names:
+                return p.pid
+    except Exception:
+        pass
+    try:
+        import psutil
+        procs = [p for p in psutil.process_iter(["name", "ppid"]) if (p.info["name"] or "").lower() in names]
+        pids = {p.pid for p in procs}
+        for p in procs:
+            if p.info["ppid"] not in pids:
+                return p.pid
+    except Exception:
+        pass
+    return None
 
 
 class AppCapture:

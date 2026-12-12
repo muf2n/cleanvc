@@ -1,9 +1,9 @@
 {
- "version": "2.5.2",
- "notes": "Spotify/App-Sound wird beim Reden zuverlässig leiser. App öffnet schneller. Eigene Playlisten, ⋮-Menü, Warteschlange, Mikro immer an.",
+ "version": "2.6.0",
+ "notes": "Neu: Discord-Call → Roblox (deine DC-Freunde sind im Roblox-VC zu hören). App-Sound nicht mehr doppelt im Kopfhörer. Playlisten, ⋮-Menü, schnellerer Start.",
  "files": {
-  "core.py": "4009a39591bacd0fd64a0c436ebf736b42591f93e4c9d7bdc1af57bb81f5db4a",
-  "cleanvc.py": "4bb182a5b1b695fd2150dc922f12c114ad25178cf436e0f28dcdedba2d89fc28",
+  "core.py": "2c68bc5311fb797bebf1cdd42dc4ead0cf59f867a32411dceed15f7978b62478",
+  "cleanvc.py": "c7fc23adaf8cd03da679f9ee1f86ac6f95e0ed38d8d886d789b4a4c5f678deb2",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }
 }

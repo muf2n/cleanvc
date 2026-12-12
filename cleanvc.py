@@ -123,6 +123,7 @@ class App(tk.Tk):
         self.fx = VoiceFX()
         self.engine = Engine(self.player, self.fx)
         self.appcap = AppCapture(self.engine.app_ring)
+        self.dccap = AppCapture(self.engine.dc_ring)
         self.hotq = queue.Queue()
         self.checkq = queue.Queue()
         self.coverq = queue.Queue()
@@ -172,6 +173,7 @@ class App(tk.Tk):
         self.vol_music, self.vol_mic = V.DoubleVar(value=100), V.DoubleVar(value=100)
         self.vol_mon, self.vol_duck = V.DoubleVar(value=60), V.DoubleVar(value=35)
         self.vol_sfx, self.vol_app = V.DoubleVar(value=90), V.DoubleVar(value=80)
+        self.vol_dc = V.DoubleVar(value=100)
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -201,7 +203,7 @@ class App(tk.Tk):
         self.trims = {k: tuple(v) for k, v in c.get("trims", {}).items()}
         self.profiles = c.get("profiles", {})
         for key, var in [("mon_vol", self.vol_mon), ("duck_lvl", self.vol_duck), ("sfx_vol", self.vol_sfx),
-                         ("app_vol", self.vol_app), ("cen_freq", self.cen_freq), ("cen_vol", self.cen_vol)]:
+                         ("app_vol", self.vol_app), ("dc_vol", self.vol_dc), ("cen_freq", self.cen_freq), ("cen_vol", self.cen_vol)]:
             if key in c:
                 var.set(c[key])
         for key, var in [("fx", self.fx_var), ("sb_mode", self.sb_mode), ("cen_mode", self.cen_mode),
@@ -253,6 +255,7 @@ class App(tk.Tk):
         self.fx.set(self.fx_var.get())
         self.engine.sfx.volume = self.vol_sfx.get() / 100
         self.engine.app_vol = self.vol_app.get() / 100
+        self.engine.dc_vol = self.vol_dc.get() / 100
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
 
@@ -261,7 +264,7 @@ class App(tk.Tk):
         prof[self.target.get()] = self._collect_profile()
         cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
-                   app_vol=self.vol_app.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
@@ -520,12 +523,6 @@ class App(tk.Tk):
         left.pack_propagate(False)
         self.pb_cover = tk.Label(left, bg=T["side"])
         self.pb_cover.pack(side="left", pady=14)
-        tx = tk.Frame(left, bg=T["side"])
-        tx.pack(side="left", fill="x", expand=True, padx=12)
-        self.pb_title = self.lbl(tx, "Nichts ausgewählt", 10, bold=True, bg=T["side"])
-        self.pb_title.pack(anchor="w", pady=(22, 0))
-        self.pb_sub = self.lbl(tx, "", 8, muted=True, bg=T["side"], textvariable=self.status_txt)
-        self.pb_sub.pack(anchor="w")
         ex = tk.Frame(left, bg=T["side"])
         ex.pack(side="right", padx=(0, 6))
         for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu)]:
@@ -534,6 +531,12 @@ class App(tk.Tk):
             b.bind("<Button-1>", lambda e, c=cb: c(e))
             b.bind("<Enter>", lambda e, w=b: w.config(fg=T["fg"]))
             b.bind("<Leave>", lambda e, w=b: w.config(fg=T["muted"]))
+        tx = tk.Frame(left, bg=T["side"])
+        tx.pack(side="left", fill="x", expand=True, padx=12)
+        self.pb_title = self.lbl(tx, "Nichts ausgewählt", 10, bold=True, bg=T["side"])
+        self.pb_title.pack(anchor="w", pady=(22, 0))
+        self.pb_sub = self.lbl(tx, "", 8, muted=True, bg=T["side"], textvariable=self.status_txt)
+        self.pb_sub.pack(anchor="w")
         right = tk.Frame(bar, bg=T["side"])
         right.pack(side="right", fill="y", padx=16)
         rt = tk.Frame(right, bg=T["side"])
@@ -1501,8 +1504,21 @@ class App(tk.Tk):
         T = self.T
         self.lbl(page, "App-Sound ins Mikro", 22, bold=True).pack(anchor="w")
         self.lbl(page, "Spiel Musik z. B. in Spotify ab – CleanVC schickt den Ton dieser einen App mit in deinen Voice-Chat. "
-                       "Spiel-Sounds und die Stimmen deiner Freunde gehen NICHT mit raus.", 9, muted=True,
+                       "Spiel-Sounds gehen NICHT mit raus. Discord-Freunde kannst du oben extra dazuschalten.", 9, muted=True,
                  wraplength=760, justify="left").pack(anchor="w", pady=(4, 14))
+        dcc = self.card(page, "🎧  Discord-Call → Roblox  (deine DC-Freunde sind im Roblox-VC zu hören)")
+        dcc.pack(fill="x", pady=(0, 12))
+        rd = tk.Frame(dcc, bg=T["panel"])
+        rd.pack(fill="x")
+        self.dc_btn = self.btn(rd, "▶  Discord-Call weitergeben", self.toggle_dc, accent=True)
+        self.dc_btn.pack(side="left")
+        self.dc_state = self.lbl(rd, "aus", 9, muted=True, bg=T["panel"])
+        self.dc_state.pack(side="left", padx=12)
+        self.slider(dcc, "Lautstärke Discord", self.vol_dc, lambda v: setattr(self.engine, "dc_vol", v / 100),
+                    maxv=200).pack(fill="x", pady=(12, 4))
+        self.lbl(dcc, "⚠ Wichtig: In Discord als Eingabegerät dein ECHTES Mikro wählen (nicht „CABLE Output“) – sonst hört "
+                      "dein Freund sich selbst als Echo. Ziel oben links auf „Roblox“ lassen.", 8, bg=T["panel"], fg=ORANGE,
+                 wraplength=740, justify="left").pack(anchor="w")
         c = self.card(page, "1.  App auswählen")
         c.pack(fill="x")
         row = tk.Frame(c, bg=T["panel"])
@@ -1526,6 +1542,7 @@ class App(tk.Tk):
                        "gewohnt über deine Lautsprecher.", 8, muted=True, wraplength=760,
                  justify="left").pack(anchor="w", pady=6)
         self._app_ui_state()
+        self._dc_ui_state()
 
     def refresh_apps(self):
         self.app_state.config(text="suche …")
@@ -1562,6 +1579,38 @@ class App(tk.Tk):
                 ok = self.appcap.start(pid)
             self.hotq.put(("app_started", ok))
         threading.Thread(target=work, daemon=True).start()
+
+    def toggle_dc(self):
+        if self.engine.dc_on:
+            self.engine.dc_on = False
+            self.dccap.stop()
+            self._dc_ui_state()
+            return
+        self.dc_state.config(text="suche Discord …")
+
+        def work():
+            pid = core.find_discord_pid()
+            if pid is None:
+                core._pip("pycaw")
+                pid = core.find_discord_pid()
+            if pid is None:
+                self.hotq.put(("dc_started", (False, "Discord wurde nicht gefunden – ist Discord offen und bist du im Call?")))
+                return
+            ok = self.dccap.start(pid)
+            if not ok and "fehlt" in self.dccap.error:
+                self.hotq.put(("status", "⚙ Installiere App-Sound-Modul (einmalig) …"))
+                core._pip("proc-tap")
+                import importlib
+                importlib.invalidate_caches()
+                ok = self.dccap.start(pid)
+            self.hotq.put(("dc_started", (ok, self.dccap.error)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _dc_ui_state(self):
+        T = self.T
+        on = self.engine.dc_on
+        self.dc_btn.config(text="■  Weitergeben stoppen" if on else "▶  Discord-Call weitergeben")
+        self.dc_state.config(text="läuft – Roblox hört deinen Discord-Call" if on else "aus", fg=GREEN if on else T["muted"])
 
     def _app_ui_state(self):
         T = self.T
@@ -2294,6 +2343,7 @@ class App(tk.Tk):
         self._save()
         try:
             self.appcap.stop()
+            self.dccap.stop()
             self.engine.stop()
         except Exception:
             pass
@@ -2464,6 +2514,13 @@ class App(tk.Tk):
                 self.app_sel.set(pick)
             self.app_state.config(text=f"{len(vals)} App(s) gefunden" if vals else
                                   "keine App gefunden – spielt gerade etwas Ton ab?")
+        elif cmd == "dc_started":
+            ok, err = arg
+            if ok:
+                self.engine.dc_on = True
+            else:
+                messagebox.showerror(APP, "Discord-Call konnte nicht weitergegeben werden:\n" + (err or "unbekannt"))
+            self._dc_ui_state()
         elif cmd == "app_started":
             if arg:
                 self.engine.app_on = True
@@ -2475,6 +2532,7 @@ class App(tk.Tk):
         self._save()
         try:
             self.appcap.stop()
+            self.dccap.stop()
             self.engine.stop()
         except Exception:
             pass

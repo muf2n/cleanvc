@@ -1619,92 +1619,193 @@ class App(tk.Tk):
         self.app_state.config(text=f"läuft: {self.app_sel.get()}" if on else "aus", fg=GREEN if on else T["muted"])
 
     # ───────────── Seite: Einstellungen ─────────────
+    def switch(self, parent, var, cmd=None):
+        """Moderner An/Aus-Schalter."""
+        T = self.T
+        cv = tk.Canvas(parent, width=44, height=24, bg=parent["bg"], highlightthickness=0, cursor="hand2")
+
+        def draw(*a):
+            if not cv.winfo_exists():
+                return
+            cv.delete("all")
+            on = bool(var.get())
+            col = T["acc"] if on else T["hover"]
+            cv.create_oval(1, 1, 23, 23, fill=col, outline="")
+            cv.create_oval(21, 1, 43, 23, fill=col, outline="")
+            cv.create_rectangle(12, 1, 32, 23, fill=col, outline="")
+            x = 32 if on else 12
+            cv.create_oval(x - 8, 4, x + 8, 20, fill="#ffffff", outline="")
+
+        def click(e):
+            var.set(not var.get())
+            if cmd:
+                cmd()
+        cv.bind("<Button-1>", click)
+        var.trace_add("write", draw)
+        draw()
+        return cv
+
+    def setting_row(self, parent, title, desc=None, last=False):
+        """Eine Zeile: links Titel + Erklaerung, rechts Platz fuer den Regler (Rueckgabe: rechter Frame)."""
+        T = self.T
+        row = tk.Frame(parent, bg=T["panel"])
+        row.pack(fill="x")
+        inner = tk.Frame(row, bg=T["panel"])
+        inner.pack(fill="x", padx=18, pady=12)
+        right = tk.Frame(inner, bg=T["panel"])
+        right.pack(side="right")
+        left = tk.Frame(inner, bg=T["panel"])
+        left.pack(side="left", fill="x", expand=True, padx=(0, 20))
+        self.lbl(left, title, 10, bold=True, bg=T["panel"]).pack(anchor="w")
+        if desc:
+            self.lbl(left, desc, 8, muted=True, bg=T["panel"], wraplength=440, justify="left").pack(anchor="w", pady=(2, 0))
+        if not last:
+            tk.Frame(row, bg=T["bg"], height=1).pack(fill="x", padx=18)
+        return right
+
+    def section(self, parent, title):
+        T = self.T
+        self.lbl(parent, title.upper(), 8, bold=True, muted=True).pack(anchor="w", pady=(16, 6))
+        box = tk.Frame(parent, bg=T["panel"])
+        box.pack(fill="x")
+        return box
+
+    def mini_slider(self, parent, var, cb, maxv=100, unit="%", minv=0, length=220):
+        T = self.T
+        f = tk.Frame(parent, bg=parent["bg"])
+        val = self.lbl(f, f"{int(var.get())}{unit}", 9, muted=True, bg=parent["bg"], width=7)
+        var.trace_add("write", lambda *a: val.config(text=f"{int(var.get())}{unit}") if val.winfo_exists() else None)
+        Slider(f, var, maxv, lambda v: cb(float(v)), T, length=length, minv=minv).pack(side="left")
+        val.pack(side="left", padx=(6, 0))
+        return f
+
     def _page_settings(self, page):
         T = self.T
-        self.lbl(page, "Einstellungen", 22, bold=True).pack(anchor="w", pady=(0, 10))
-        area, box = self.scroll_area(page)
-        area.pack(fill="both", expand=True)
-        cols = tk.Frame(box, bg=T["bg"])
-        cols.pack(fill="x")
-        L = tk.Frame(cols, bg=T["bg"])
-        L.pack(side="left", fill="both", expand=True, padx=(0, 8))
-        R = tk.Frame(cols, bg=T["bg"])
-        R.pack(side="left", fill="both", expand=True, padx=(8, 12))
-        # Geraete
-        c = self.card(L, "🎙  Geräte")
-        c.pack(fill="x", pady=(0, 12))
-        for txt, var, vals in [("Mikrofon", self.mic_var, [l for l, _ in self.ins]),
-                               ("Senden an (CABLE Input)", self.out_var, [l for l, _ in self.outs]),
-                               ("Mithören (Kopfhörer)", self.mon_var, ["(aus)"] + [l for l, _ in self.outs])]:
-            self.lbl(c, txt, 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(4, 2))
-            ttk.Combobox(c, textvariable=var, values=vals, state="readonly").pack(fill="x", ipady=2)
-        r = tk.Frame(c, bg=T["panel"])
-        r.pack(fill="x", pady=(12, 0))
-        self.start_btn = self.btn(r, "■  Verbindung stoppen" if self.engine.running else "▶  Verbindung starten",
-                                  self.toggle_engine, accent=True)
-        self.start_btn.pack(side="left")
-        self.lbl(c, "In Roblox/Discord als Mikrofon „CABLE Output“ wählen.", 8, muted=True,
-                 bg=T["panel"]).pack(anchor="w", pady=(8, 0))
-        self.toggle(c, "Stabiler Modus (gegen Knacksen, Stottern, Aussetzer)", self.stable,
-                    lambda: (setattr(self.engine, "stable", self.stable.get()), self._restart_engine())).pack(anchor="w", pady=(8, 0))
-        # Stimme & Mixer
-        c = self.card(L, "🎚  Mikro & Mixer")
-        c.pack(fill="x", pady=(0, 12))
-        self.slider(c, "Mikro", self.vol_mic, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5)).pack(fill="x", pady=2)
-        self.slider(c, "Mithören", self.vol_mon, lambda v: setattr(self.engine, "mon_vol", v / 100)).pack(fill="x", pady=2)
-        self.slider(c, "Ducking-Pegel", self.vol_duck, lambda v: setattr(self.engine, "duck_level", v / 100)).pack(fill="x", pady=2)
-        for txt, var, attr in [("Mikro an  (F8)", self.mic_on, "mic_on"), ("Musik leiser, wenn ich rede", self.duck, "duck"),
-                               ("Eigene Stimme mithören", self.mon_voice, "mon_voice")]:
-            self.toggle(c, txt, var, lambda a=attr, v=var: setattr(self.engine, a, v.get())).pack(anchor="w", pady=1)
-        self.toggle(c, "Voice-Chat-optimiert (Mono + Bassfilter)", self.vopt,
-                    lambda: setattr(self.player, "voice_opt", self.vopt.get())).pack(anchor="w", pady=1)
-        self.lbl(c, "Stimmeffekt", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(8, 2))
-        cb = ttk.Combobox(c, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly")
-        cb.pack(fill="x")
+        if not hasattr(self, "set_tab"):
+            self.set_tab = tk.StringVar(value="conn")
+        self.lbl(page, "Einstellungen", 22, bold=True).pack(anchor="w")
+        tabs = tk.Frame(page, bg=T["bg"])
+        tabs.pack(fill="x", pady=(12, 4))
+        holder = tk.Frame(page, bg=T["bg"])
+        holder.pack(fill="both", expand=True)
+        TABS = [("conn", "🔌  Verbindung"), ("sound", "🔊  Ton & Mikro"), ("censor", "🧼  Zensur"),
+                ("look", "🎨  Design"), ("update", "🔄  Updates")]
+        btns = {}
+
+        def paint():
+            for k, b in btns.items():
+                on = k == self.set_tab.get()
+                b.config(bg=T["fg"] if on else T["card"], fg=T["bg"] if on else T["fg"])
+
+        def open_tab(k):
+            self.set_tab.set(k)
+            paint()
+            for w in holder.winfo_children():
+                w.destroy()
+            area, box = self.scroll_area(holder)
+            area.pack(fill="both", expand=True)
+            col = tk.Frame(box, bg=T["bg"])
+            col.pack(fill="x", padx=(0, 14))
+            getattr(self, "_set_" + k)(col)
+
+        for k, txt in TABS:
+            b = tk.Label(tabs, text=txt, font=(FONT, 10, "bold"), padx=16, pady=8, cursor="hand2")
+            b.pack(side="left", padx=(0, 6))
+            b.bind("<Button-1>", lambda e, kk=k: open_tab(kk))
+            btns[k] = b
+        open_tab(self.set_tab.get())
+
+    # --- Tab: Verbindung ---
+    def _set_conn(self, col):
+        T = self.T
+        box = self.section(col, "Status")
+        r = self.setting_row(box, "Verbindung", "Schickt Musik, Sounds und dein Mikro an das virtuelle Kabel. "
+                             "In Roblox/Discord als Mikrofon „CABLE Output“ auswählen.", last=True)
+        self.start_btn = self.btn(r, "■  Stoppen" if self.engine.running else "▶  Starten", self.toggle_engine, accent=True)
+        self.start_btn.pack()
+        box = self.section(col, "Geräte")
+        for i, (txt, desc, var, vals) in enumerate([
+                ("Mikrofon", "Dein echtes Mikro / Headset.", self.mic_var, [l for l, _ in self.ins]),
+                ("Senden an", "Muss „CABLE Input“ sein.", self.out_var, [l for l, _ in self.outs]),
+                ("Mithören", "Wo DU die Musik hörst (Kopfhörer).", self.mon_var, ["(aus)"] + [l for l, _ in self.outs])]):
+            r = self.setting_row(box, txt, desc, last=i == 2)
+            cb = ttk.Combobox(r, textvariable=var, values=vals, state="readonly", width=38)
+            cb.pack()
+            cb.bind("<<ComboboxSelected>>", lambda e: (self._save(), self._restart_engine() if self.engine.running else None))
+        box = self.section(col, "Probleme?")
+        r = self.setting_row(box, "Stabiler Modus", "Gegen Knacksen, Stottern und Aussetzer. Etwas mehr Verzögerung.", last=True)
+        self.switch(r, self.stable, lambda: (setattr(self.engine, "stable", self.stable.get()), self._restart_engine())).pack()
+
+    # --- Tab: Ton & Mikro ---
+    def _set_sound(self, col):
+        box = self.section(col, "Mikro")
+        r = self.setting_row(box, "Mikro an  (F8)", "Ist bei jedem Start an. Mit F8 kurz stumm schalten.")
+        self.switch(r, self.mic_on, lambda: setattr(self.engine, "mic_on", self.mic_on.get())).pack()
+        r = self.setting_row(box, "Mikro-Lautstärke", "Mehr Feineinstellungen (Bass, Rauschen …) unter „Mikrofon“ links.")
+        self.mini_slider(r, self.vol_mic, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5), maxv=200).pack()
+        r = self.setting_row(box, "Stimmeffekt", "Verändert deine Stimme.", last=True)
+        cb = ttk.Combobox(r, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly", width=20)
+        cb.pack()
         cb.bind("<<ComboboxSelected>>", lambda e: self.fx.set(self.fx_var.get()))
-        # Zensur
-        c = self.card(R, "🧼  Zensur (Schimpfwörter ersetzen)")
-        c.pack(fill="x", pady=(0, 12))
-        self.lbl(c, "Schimpfwörter ersetzen durch:", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(0, 4))
-        self.seg(c, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack(anchor="w")
-        hb = tk.Frame(c, bg=T["panel"])
-        hb.pack(fill="x", pady=(10, 0))
-        self.toggle(hb, "🧼 Automatisch zensieren (Songs mit Schimpfwörtern sofort zensieren)", self.auto_censor,
-                    self._auto_changed).pack(anchor="w")
-        self.toggle(hb, "🎧 Piepton selbst hören", self.hear_beep,
-                    lambda: setattr(self.engine, "hear_beep", self.hear_beep.get())).pack(anchor="w")
-        self.lbl(hb, "Aus = du hörst auf deinen Kopfhörern das Original, deine Freunde trotzdem den Piepton.",
-                 8, muted=True, bg=T["panel"], wraplength=380, justify="left").pack(anchor="w", padx=(22, 0))
-        self.slider(c, "Piepton-Höhe", self.cen_freq, lambda v: None, maxv=2000, unit=" Hz", minv=300).pack(fill="x", pady=(10, 2))
-        self.slider(c, "Piepton-Lautst.", self.cen_vol, lambda v: None).pack(fill="x", pady=2)
-        r = tk.Frame(c, bg=T["panel"])
-        r.pack(fill="x", pady=(6, 0))
-        self.lbl(r, "Piepton testen:", 8, muted=True, bg=T["panel"]).pack(side="left", padx=(0, 6))
+        box = self.section(col, "Wenn ich rede")
+        r = self.setting_row(box, "Musik leiser machen", "Playlist, Soundboard-Musik und Spotify werden leiser, sobald du sprichst.")
+        self.switch(r, self.duck, lambda: setattr(self.engine, "duck", self.duck.get())).pack()
+        r = self.setting_row(box, "So leise wird sie", "Kleiner = leiser beim Reden.", last=True)
+        self.mini_slider(r, self.vol_duck, lambda v: setattr(self.engine, "duck_level", v / 100)).pack()
+        box = self.section(col, "Was ich selbst höre")
+        r = self.setting_row(box, "Mithör-Lautstärke", "Wie laut DU die Musik auf deinen Kopfhörern hörst.")
+        self.mini_slider(r, self.vol_mon, lambda v: setattr(self.engine, "mon_vol", v / 100)).pack()
+        r = self.setting_row(box, "Eigene Stimme mithören", "Du hörst dich selbst – praktisch zum Testen.", last=True)
+        self.switch(r, self.mon_voice, lambda: setattr(self.engine, "mon_voice", self.mon_voice.get())).pack()
+        box = self.section(col, "Klang")
+        r = self.setting_row(box, "Voice-Chat-optimiert", "Mono + Filter, damit Musik im Voice-Chat klarer rüberkommt. "
+                             "Für Roblox an lassen.", last=True)
+        self.switch(r, self.vopt, lambda: setattr(self.player, "voice_opt", self.vopt.get())).pack()
+
+    # --- Tab: Zensur ---
+    def _set_censor(self, col):
+        T = self.T
+        box = self.section(col, "Allgemein")
+        r = self.setting_row(box, "Automatisch zensieren", "Songs mit Schimpfwörtern werden sofort zensiert "
+                             "(eine saubere Kopie erscheint unter dem Original).")
+        self.switch(r, self.auto_censor, self._auto_changed).pack()
+        r = self.setting_row(box, "Ersetzen durch", "Was statt dem Schimpfwort zu hören ist.", last=True)
+        self.seg(r, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack()
+        box = self.section(col, "Piepton")
+        r = self.setting_row(box, "Höhe", "Tiefer oder höher piepen.")
+        self.mini_slider(r, self.cen_freq, lambda v: None, maxv=2000, unit=" Hz", minv=300).pack()
+        r = self.setting_row(box, "Lautstärke")
+        self.mini_slider(r, self.cen_vol, lambda v: None).pack()
+        r = self.setting_row(box, "Piepton selbst hören", "Aus = du hörst das Original, deine Freunde trotzdem den Piepton.")
+        self.switch(r, self.hear_beep, lambda: setattr(self.engine, "hear_beep", self.hear_beep.get())).pack()
+        r = self.setting_row(box, "Testen", last=True)
         self.btn(r, "🎧 Nur ich", lambda: self._test_beep(False), small=True).pack(side="left", padx=(0, 4))
-        self.btn(r, "📢 Alle hören (Discord/Roblox)", lambda: self._test_beep(True), small=True).pack(side="left")
-        self.lbl(c, "Eigener Sound (aus dem Soundboard):", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(10, 2))
-        ttk.Combobox(c, textvariable=self.cen_sound, values=[s["name"] for s in self.sounds],
-                     state="readonly").pack(fill="x")
-        self.lbl(c, "Song in der Musik-Liste auswählen → „🧼 Zensieren“. Es entsteht eine zensierte Kopie. "
-                    "Die Erkennung ist gut, aber nicht perfekt – im Zweifel kurz reinhören.", 8, muted=True,
-                 bg=T["panel"], wraplength=380, justify="left").pack(anchor="w", pady=(10, 0))
-        # Updates
-        c = self.card(R, "🔄  Updates")
-        c.pack(fill="x", pady=(0, 12))
-        self.lbl(c, f"Installiert: Version {VERSION}", 9, bg=T["panel"]).pack(anchor="w")
-        self.lbl(c, "CleanVC sucht beim Start automatisch nach Updates und installiert sie.", 8, muted=True,
-                 bg=T["panel"]).pack(anchor="w", pady=(2, 8))
-        self.btn(c, "Jetzt nach Updates suchen", lambda: self.check_updates(silent=False), small=True).pack(anchor="w")
-        # Design
-        c = self.card(R, "🎨  Design")
-        c.pack(fill="x", pady=(0, 12))
-        self.seg(c, self.theme_name, [(n, n) for n in THEMES], cmd=self._rebuild).pack(anchor="w")
-        r = tk.Frame(c, bg=T["panel"])
-        r.pack(fill="x", pady=(10, 0))
-        sw = tk.Frame(r, bg=T["acc"], width=26, height=26)
-        sw.pack(side="left")
-        self.btn(r, "Eigene Akzentfarbe …", self._pick_accent, small=True).pack(side="left", padx=8)
+        self.btn(r, "📢 Alle hören", lambda: self._test_beep(True), small=True).pack(side="left")
+        box = self.section(col, "Eigener Sound")
+        r = self.setting_row(box, "Sound aus dem Soundboard", "Nur wenn oben „Eigener Sound“ gewählt ist. "
+                             "Tipp: Im Soundboard Rechtsklick → „Als Zensur-Sound verwenden“.", last=True)
+        ttk.Combobox(r, textvariable=self.cen_sound, values=[s["name"] for s in self.sounds], state="readonly",
+                     width=28).pack()
+        self.lbl(col, "Einzelne Songs: in der Musik-Liste auf ⋮ → „Jetzt zensieren“ oder „Songtext ansehen“. "
+                      "Die Erkennung ist gut, aber nicht perfekt – im Zweifel kurz reinhören.", 8, muted=True,
+                 wraplength=700, justify="left").pack(anchor="w", pady=(12, 0))
+
+    # --- Tab: Design ---
+    def _set_look(self, col):
+        T = self.T
+        box = self.section(col, "Aussehen")
+        r = self.setting_row(box, "Farbschema")
+        self.seg(r, self.theme_name, [(n, n) for n in THEMES], cmd=self._rebuild).pack()
+        r = self.setting_row(box, "Akzentfarbe", "Farbe von Knöpfen und Schaltern.", last=True)
+        tk.Frame(r, bg=T["acc"], width=24, height=24).pack(side="left", padx=(0, 8))
+        self.btn(r, "Ändern …", self._pick_accent, small=True).pack(side="left", padx=(0, 4))
         self.btn(r, "Zurücksetzen", lambda: (setattr(self, "accent", ""), self._rebuild()), small=True).pack(side="left")
+
+    # --- Tab: Updates ---
+    def _set_update(self, col):
+        box = self.section(col, "CleanVC")
+        r = self.setting_row(box, f"Version {VERSION}", "Beim Start wird automatisch nach Updates gesucht.", last=True)
+        self.btn(r, "Jetzt nach Updates suchen", lambda: self.check_updates(silent=False), accent=True, small=True).pack()
 
     def _rebuild(self):
         self._build_ui()
@@ -1796,8 +1897,8 @@ class App(tk.Tk):
                 if not quiet:
                     messagebox.showerror(APP, f"Audio konnte nicht gestartet werden:\n{e}\n\nTipp: dasselbe Gerät mit [MME] wählen.")
                 return
-        if hasattr(self, "start_btn"):
-            self.start_btn.config(text="■  Verbindung stoppen" if self.engine.running else "▶  Verbindung starten")
+        if hasattr(self, "start_btn") and self.start_btn.winfo_exists():
+            self.start_btn.config(text="■  Stoppen" if self.engine.running else "▶  Starten")
 
     # ═════════════════════════════ Playlist ═════════════════════════════
     def add_files(self):

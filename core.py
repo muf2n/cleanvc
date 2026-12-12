@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -833,7 +833,9 @@ class Engine:
 
     def _out_cb(self, outdata, frames, t, status):
         try:
-            v = self.mic_ring.read(frames, int(SR * (0.12 if self.stable else 0.06)))[:, 0] * self.mic_gain
+            raw = self.mic_ring.read(frames, int(SR * (0.12 if self.stable else 0.06)))[:, 0]
+            talk = float(np.sqrt(np.mean(raw ** 2)))      # Sprache direkt am Mikro messen (unabhaengig vom Regler)
+            v = raw * self.mic_gain
             if not self.mic_on:
                 v[:] = 0
             v = self.mic_proc.process(v.astype(np.float32))
@@ -842,7 +844,7 @@ class Engine:
             m_alt = self.player.alt_chunk if not self.hear_beep else None
 
             # Ducking: Musik leiser, wenn du redest
-            if self.duck and self.mic_on and np.sqrt(np.mean(v ** 2)) > 0.02:
+            if self.duck and self.mic_on and talk > 0.012:
                 self.hold = int(0.45 * SR / frames)
             elif self.hold > 0:
                 self.hold -= 1

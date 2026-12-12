@@ -1,8 +1,8 @@
 {
- "version": "2.5.1",
- "notes": "App öffnet viel schneller. Dazu: eigene Playlisten, ⋮-Menü bei jedem Song, Warteschlange, Mikro immer an auf 100 %.",
+ "version": "2.5.2",
+ "notes": "Spotify/App-Sound wird beim Reden zuverlässig leiser. App öffnet schneller. Eigene Playlisten, ⋮-Menü, Warteschlange, Mikro immer an.",
  "files": {
-  "core.py": "f984c26f93f46a0c3d32d3f3cbb51fe96246f27cf908fdf4bf45bd0bc1c59028",
+  "core.py": "4009a39591bacd0fd64a0c436ebf736b42591f93e4c9d7bdc1af57bb81f5db4a",
   "cleanvc.py": "4bb182a5b1b695fd2150dc922f12c114ad25178cf436e0f28dcdedba2d89fc28",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }

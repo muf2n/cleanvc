@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.6.1"
+VERSION = "2.6.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -1007,27 +1007,97 @@ def list_audio_apps():
     return sorted(apps, key=lambda a: a[1].lower())
 
 
-def find_discord_pid():
-    """PID des Discord-Prozesses, der gerade den Call-Ton abspielt (oder Haupt-Discord als Ersatz)."""
-    names = ("discord.exe", "discordptb.exe", "discordcanary.exe")
+DISCORD_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe")
+
+
+def find_discord_pids():
+    """Alle Discord-Prozesse (der Call-Ton kommt je nach Version aus einem anderen)."""
+    pids = []
     try:
         from pycaw.pycaw import AudioUtilities
         for sess in AudioUtilities.GetAllSessions():
             p = sess.Process
-            if p is not None and p.name().lower() in names:
-                return p.pid
+            if p is not None and p.name().lower() in DISCORD_NAMES and p.pid not in pids:
+                pids.append(p.pid)
     except Exception:
         pass
     try:
         import psutil
-        procs = [p for p in psutil.process_iter(["name", "ppid"]) if (p.info["name"] or "").lower() in names]
-        pids = {p.pid for p in procs}
-        for p in procs:
-            if p.info["ppid"] not in pids:
-                return p.pid
+        for p in psutil.process_iter(["name"]):
+            if (p.info["name"] or "").lower() in DISCORD_NAMES and p.pid not in pids:
+                pids.append(p.pid)
     except Exception:
         pass
-    return None
+    return pids
+
+
+def find_discord_pid():
+    p = find_discord_pids()
+    return p[0] if p else None
+
+
+class MultiCapture:
+    """Hoert mehrere Prozesse ab und gibt nur den weiter, aus dem gerade Ton kommt (verhindert doppelten Ton)."""
+
+    def __init__(self, ring):
+        self.ring = ring
+        self.taps = {}
+        self.energy = {}
+        self.active = None
+        self.error = ""
+        self.level = 0.0
+        self.last_data = 0.0
+
+    def start(self, pids):
+        self.stop()
+        try:
+            import proctap
+            Cap = getattr(proctap, "ProcessAudioCapture", None) or getattr(proctap, "ProcTap")
+        except Exception as e:
+            self.error = f"Bibliothek fehlt: {e}"
+            return False
+        import time as _t
+        errs = []
+        for pid in pids:
+            def on_data(pcm, frames, pid=pid):
+                try:
+                    a = np.frombuffer(pcm, dtype=np.float32)
+                    if not a.size:
+                        return
+                    e = float(np.sqrt(np.mean(a * a)))
+                    self.energy[pid] = self.energy.get(pid, 0.0) * 0.9 + e * 0.1
+                    cur = self.energy.get(self.active, 0.0) if self.active is not None else 0.0
+                    if self.active is None or (pid != self.active and self.energy[pid] > cur * 1.6 + 1e-4):
+                        self.active = pid
+                    if pid == self.active:
+                        self.ring.write(a.reshape(-1, 2))
+                        self.level = max(self.level * 0.8, e)
+                        if e > 0.003:
+                            self.last_data = _t.time()
+                except Exception:
+                    pass
+            try:
+                try:
+                    t = Cap(pid, on_data=on_data, resample_quality="fast")
+                except TypeError:
+                    t = Cap(pid, on_data=on_data)
+                t.start()
+                self.taps[pid] = t
+            except Exception as e:
+                errs.append(f"PID {pid}: {e}")
+        if not self.taps:
+            self.error = "; ".join(errs) or "kein Discord-Prozess gefunden"
+            return False
+        return True
+
+    def stop(self):
+        for t in self.taps.values():
+            try:
+                t.stop()
+                t.close()
+            except Exception:
+                pass
+        self.taps, self.energy, self.active, self.level = {}, {}, None, 0.0
 
 
 class AppCapture:

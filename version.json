@@ -1,9 +1,9 @@
 {
- "version": "2.6.1",
- "notes": "Einstellungen neu & übersichtlich (Reiter + Schalter). Discord-Call → Roblox, Playlisten, ⋮-Menü, schnellerer Start.",
+ "version": "2.6.2",
+ "notes": "Discord-Call → Roblox repariert (findet jetzt den richtigen Discord-Prozess) + Anzeige, ob Ton ankommt. Übersichtliche Einstellungen.",
  "files": {
-  "core.py": "25742396afceab02d3c0a57919a9cdbca082eddd0f37b21e1a46b1f5dcfe41c5",
-  "cleanvc.py": "4ca1d41b6afeeb54e0f37474f0c3b08a6dd9c9de773eb61c2cd6d636a5f4d028",
+  "core.py": "febd889c2bc11f32785efe586150c99b42e3cf2251b513bb71a017e9927c0e32",
+  "cleanvc.py": "731ac78168ecea8a45540f3375470fac5a39d8e8d71f895f8951ff21b330407b",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }
 }

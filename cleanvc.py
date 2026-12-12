@@ -123,7 +123,7 @@ class App(tk.Tk):
         self.fx = VoiceFX()
         self.engine = Engine(self.player, self.fx)
         self.appcap = AppCapture(self.engine.app_ring)
-        self.dccap = AppCapture(self.engine.dc_ring)
+        self.dccap = core.MultiCapture(self.engine.dc_ring)
         self.hotq = queue.Queue()
         self.checkq = queue.Queue()
         self.coverq = queue.Queue()
@@ -165,6 +165,8 @@ class App(tk.Tk):
         self.after(30, self._warm.start)
         self.after(200, self._autostart)
         self.after(3000, lambda: self.check_updates(silent=True))
+        if self.cfg.get("dc_on"):
+            self.after(1500, lambda: self.toggle_dc() if not self.engine.dc_on else None)
 
     # ═════════════════════════════ Zustand ═════════════════════════════
     def _init_vars(self):
@@ -264,7 +266,7 @@ class App(tk.Tk):
         prof[self.target.get()] = self._collect_profile()
         cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
-                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
@@ -1584,25 +1586,26 @@ class App(tk.Tk):
         if self.engine.dc_on:
             self.engine.dc_on = False
             self.dccap.stop()
+            self.cfg["dc_on"] = False
             self._dc_ui_state()
             return
         self.dc_state.config(text="suche Discord …")
 
         def work():
-            pid = core.find_discord_pid()
-            if pid is None:
+            pids = core.find_discord_pids()
+            if not pids:
                 core._pip("pycaw")
-                pid = core.find_discord_pid()
-            if pid is None:
+                pids = core.find_discord_pids()
+            if not pids:
                 self.hotq.put(("dc_started", (False, "Discord wurde nicht gefunden – ist Discord offen und bist du im Call?")))
                 return
-            ok = self.dccap.start(pid)
+            ok = self.dccap.start(pids)
             if not ok and "fehlt" in self.dccap.error:
                 self.hotq.put(("status", "⚙ Installiere App-Sound-Modul (einmalig) …"))
                 core._pip("proc-tap")
                 import importlib
                 importlib.invalidate_caches()
-                ok = self.dccap.start(pid)
+                ok = self.dccap.start(pids)
             self.hotq.put(("dc_started", (ok, self.dccap.error)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -2495,6 +2498,13 @@ class App(tk.Tk):
             self.meter.create_rectangle(0, 0, int(mw * p), 6, fill=GREEN if p < 0.7 else (ORANGE if p < 0.9 else RED), width=0)
             if self.page == "sounds":
                 self._refresh_tiles()
+            if self.engine.dc_on and self.page == "app" and hasattr(self, "dc_state") and self.dc_state.winfo_exists():
+                import time as _t
+                fresh = _t.time() - self.dccap.last_data < 1.5
+                bars = "▮" * min(10, int(self.dccap.level * 60))
+                self.dc_state.config(text=("🔊 Ton von Discord kommt an  " + bars) if fresh else
+                                     "läuft – warte auf Ton von Discord (redet dein Freund gerade?)",
+                                     fg=GREEN if fresh else ORANGE)
             if self.page == "mic" and hasattr(self, "mic_meter"):
                 mm = self.mic_meter
                 mm.delete("all")
@@ -2619,6 +2629,7 @@ class App(tk.Tk):
             ok, err = arg
             if ok:
                 self.engine.dc_on = True
+                self.cfg["dc_on"] = True
             else:
                 messagebox.showerror(APP, "Discord-Call konnte nicht weitergegeben werden:\n" + (err or "unbekannt"))
             self._dc_ui_state()

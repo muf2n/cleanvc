@@ -1,9 +1,9 @@
 {
- "version": "2.6.2",
- "notes": "Discord-Call → Roblox repariert (findet jetzt den richtigen Discord-Prozess) + Anzeige, ob Ton ankommt. Übersichtliche Einstellungen.",
+ "version": "2.7.0",
+ "notes": "Neu: Live-Zensur für Spotify/App-Sound und Discord-Call – Schimpfwörter werden live überpiept. Discord-Call-Fix, übersichtliche Einstellungen.",
  "files": {
-  "core.py": "febd889c2bc11f32785efe586150c99b42e3cf2251b513bb71a017e9927c0e32",
-  "cleanvc.py": "731ac78168ecea8a45540f3375470fac5a39d8e8d71f895f8951ff21b330407b",
+  "core.py": "4a37448e75e66f3bb072cc57ec0c465234fc47f1c67135e4dc87a84f83484a1d",
+  "cleanvc.py": "bcba54ed1e93f192795a807c4c15f8006bab63cf61522b871239187d0a5ef3fd",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }
 }

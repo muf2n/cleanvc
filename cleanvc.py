@@ -165,6 +165,7 @@ class App(tk.Tk):
         self.after(30, self._warm.start)
         self.after(200, self._autostart)
         self.after(3000, lambda: self.check_updates(silent=True))
+        self.after(1200, self._lc_apply)
         if self.cfg.get("dc_on"):
             self.after(1500, lambda: self.toggle_dc() if not self.engine.dc_on else None)
 
@@ -176,6 +177,7 @@ class App(tk.Tk):
         self.vol_mon, self.vol_duck = V.DoubleVar(value=60), V.DoubleVar(value=35)
         self.vol_sfx, self.vol_app = V.DoubleVar(value=90), V.DoubleVar(value=80)
         self.vol_dc = V.DoubleVar(value=100)
+        self.lc_app, self.lc_dc = V.BooleanVar(value=False), V.BooleanVar(value=False)
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -258,6 +260,8 @@ class App(tk.Tk):
         self.engine.sfx.volume = self.vol_sfx.get() / 100
         self.engine.app_vol = self.vol_app.get() / 100
         self.engine.dc_vol = self.vol_dc.get() / 100
+        self.lc_app.set(c.get("lc_app", False))
+        self.lc_dc.set(c.get("lc_dc", False))
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
 
@@ -266,7 +270,7 @@ class App(tk.Tk):
         prof[self.target.get()] = self._collect_profile()
         cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
-                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
@@ -1518,6 +1522,7 @@ class App(tk.Tk):
         self.dc_state.pack(side="left", padx=12)
         self.slider(dcc, "Lautstärke Discord", self.vol_dc, lambda v: setattr(self.engine, "dc_vol", v / 100),
                     maxv=200).pack(fill="x", pady=(12, 4))
+        self._lc_row(dcc, self.lc_dc, "dc")
         self.lbl(dcc, "⚠ Wichtig: In Discord als Eingabegerät dein ECHTES Mikro wählen (nicht „CABLE Output“) – sonst hört "
                       "dein Freund sich selbst als Echo. Ziel oben links auf „Roblox“ lassen.", 8, bg=T["panel"], fg=ORANGE,
                  wraplength=740, justify="left").pack(anchor="w")
@@ -1540,7 +1545,8 @@ class App(tk.Tk):
         self.app_state.pack(side="left", padx=12)
         self.slider(c2, "Lautstärke", self.vol_app, lambda v: setattr(self.engine, "app_vol", v / 100)).pack(
             fill="x", pady=(12, 0))
-        self.lbl(page, "Hinweis: Musik aus Spotify wird nicht auf Jugendfreiheit geprüft. Die App hörst du selbst wie "
+        self._lc_row(c2, self.lc_app, "app")
+        self.lbl(page, "Hinweis: Ohne Live-Zensur wird Musik aus Spotify nicht auf Schimpfwörter geprüft. Live-Zensur braucht etwas Rechenleistung und ist nicht 100 % perfekt. Die App hörst du selbst wie "
                        "gewohnt über deine Lautsprecher.", 8, muted=True, wraplength=760,
                  justify="left").pack(anchor="w", pady=6)
         self._app_ui_state()
@@ -1581,6 +1587,32 @@ class App(tk.Tk):
                 ok = self.appcap.start(pid)
             self.hotq.put(("app_started", ok))
         threading.Thread(target=work, daemon=True).start()
+
+    def _lc_row(self, parent, var, which):
+        T = self.T
+        r = tk.Frame(parent, bg=T["panel"])
+        r.pack(fill="x", pady=(10, 4))
+        self.switch(r, var, lambda: self._lc_apply(which)).pack(side="left")
+        tx = tk.Frame(r, bg=T["panel"])
+        tx.pack(side="left", padx=10)
+        self.lbl(tx, "🧼 Live-Zensur", 10, bold=True, bg=T["panel"]).pack(anchor="w")
+        st = self.lbl(tx, "Schimpfwörter werden live überpiept (Roblox hört alles ~5 s später, du nicht).",
+                      8, muted=True, bg=T["panel"])
+        st.pack(anchor="w")
+        setattr(self, "lc_lbl_" + which, st)
+
+    def _sync_lc(self):
+        for ring in (self.engine.app_ring, self.engine.dc_ring):
+            ring.mode = "silence" if self.cen_mode.get() == "silence" else "beep"
+            ring.freq = float(self.cen_freq.get())
+            ring.vol = float(self.cen_vol.get()) / 100 * 0.6
+
+    def _lc_apply(self, which=None):
+        self._sync_lc()
+        for w, var, ring in (("app", self.lc_app, self.engine.app_ring), ("dc", self.lc_dc, self.engine.dc_ring)):
+            if which in (None, w) and ring.enabled != var.get():
+                ring.set_enabled(var.get())
+        self._save()
 
     def toggle_dc(self):
         if self.engine.dc_on:
@@ -2377,6 +2409,10 @@ class App(tk.Tk):
                 self._rerow(k)
 
     def _beep_changed(self, *a):
+        try:
+            self._sync_lc()
+        except Exception:
+            pass
         if getattr(self, "_rr_job", None):
             self.after_cancel(self._rr_job)
         self._rr_job = self.after(1500, self._rerender_censored)   # warten, bis du fertig geschoben hast
@@ -2498,6 +2534,17 @@ class App(tk.Tk):
             self.meter.create_rectangle(0, 0, int(mw * p), 6, fill=GREEN if p < 0.7 else (ORANGE if p < 0.9 else RED), width=0)
             if self.page == "sounds":
                 self._refresh_tiles()
+            if self.page == "app":
+                for w, ring in (("app", self.engine.app_ring), ("dc", self.engine.dc_ring)):
+                    lb = getattr(self, "lc_lbl_" + w, None)
+                    if lb is not None and lb.winfo_exists() and ring.enabled:
+                        txt = "Live-Zensur: " + ring.status + (f" · {ring.count} Wörter überpiept" if ring.count else "")
+                        if ring.filling:
+                            txt = "Live-Zensur startet – Ton kommt in ein paar Sekunden …"
+                        lb.config(text=txt, fg=ORANGE if (ring.slow or "Fehler" in ring.status) else GREEN)
+                    elif lb is not None and lb.winfo_exists():
+                        lb.config(text="Schimpfwörter werden live überpiept (Roblox hört alles ~5 s später, du nicht).",
+                                  fg=self.T["muted"])
             if self.engine.dc_on and self.page == "app" and hasattr(self, "dc_state") and self.dc_state.winfo_exists():
                 import time as _t
                 fresh = _t.time() - self.dccap.last_data < 1.5

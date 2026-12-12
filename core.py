@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.6.2"
+VERSION = "2.7.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -335,6 +335,159 @@ class Ring:
             self.r = end % self.size
             self.n -= k
         return out
+
+
+class LiveCensor:
+    """Ringpuffer fuer App-/Discord-Ton mit Live-Zensur.
+    Aus: verhaelt sich wie ein normaler Ring (kaum Verzoegerung).
+    An: haelt den Ton ein paar Sekunden zurueck, eine Spracherkennung hoert mit und
+        ueberpiept Schimpfwoerter, BEVOR sie rausgehen."""
+
+    HOT = ("fuck", "fucking", "shit", "bitch", "nigga", "motherfucker", "dick", "pussy", "ass",
+           "Scheiße", "Fotze", "Hurensohn", "Wichser", "Schlampe", "Fick")
+
+    def __init__(self, seconds=40):
+        self.size = SR * seconds
+        self.buf = np.zeros((self.size, 2), np.float32)
+        self.wabs = 0
+        self.rabs = 0
+        self.lock = threading.Lock()
+        self.enabled = False
+        self.delay = 5.0
+        self.filling = False
+        self.cuts = []
+        self.mode, self.freq, self.vol = "beep", 1000.0, 0.5
+        self.status = "aus"
+        self.count = 0
+        self.slow = False
+        self._thread = None
+
+    # --- Ring-Schnittstelle ---
+    def write(self, x):
+        x = np.asarray(x, np.float32).reshape(-1, 2)
+        m = len(x)
+        if m >= self.size:
+            x, m = x[-self.size:], self.size
+        with self.lock:
+            i = self.wabs % self.size
+            end = i + m
+            if end <= self.size:
+                self.buf[i:end] = x
+            else:
+                k = self.size - i
+                self.buf[i:] = x[:k]
+                self.buf[:m - k] = x[k:]
+            self.wabs += m
+
+    def _get(self, a, m):
+        i = a % self.size
+        end = i + m
+        if end <= self.size:
+            return self.buf[i:end].copy()
+        k = self.size - i
+        return np.concatenate([self.buf[i:], self.buf[:m - k]])
+
+    def read(self, m, max_latency):
+        out = np.zeros((m, 2), np.float32)
+        with self.lock:
+            lag = int(self.delay * SR) if self.enabled else max_latency // 2
+            avail = self.wabs - self.rabs
+            if self.enabled and self.filling:
+                if avail < lag:
+                    return out            # Puffer fuellt sich noch (einmalig ~5 s nach dem Einschalten)
+                self.filling = False
+            if avail > lag + (SR // 2 if self.enabled else max_latency // 2):
+                self.rabs = self.wabs - lag   # zu weit hinten -> aufholen
+                avail = lag
+            k = min(m, max(0, avail))
+            if k:
+                out[:k] = self._get(self.rabs, k)
+            a0, a1 = self.rabs, self.rabs + k
+            self.rabs += k
+            cuts = [c for c in self.cuts if c[1] > a0]
+            self.cuts = cuts
+        for s0, s1 in cuts:
+            if s0 >= a1:
+                continue
+            i0, i1 = max(0, s0 - a0), min(k, s1 - a0)
+            if i1 <= i0:
+                continue
+            if self.mode == "silence":
+                out[i0:i1] = 0
+            else:
+                t = (np.arange(a0 + i0, a0 + i1) / SR)
+                out[i0:i1] = (self.vol * np.sin(2 * np.pi * self.freq * t)).astype(np.float32)[:, None]
+        return out
+
+    # --- Steuerung ---
+    def set_enabled(self, on, progress=lambda m: None):
+        with self.lock:
+            if on and not self.enabled:
+                self.filling = True
+                self.rabs = self.wabs
+            if not on:
+                self.cuts = []
+                self.rabs = self.wabs
+            self.enabled = on
+        if on and (self._thread is None or not self._thread.is_alive()):
+            self._thread = threading.Thread(target=self._worker, args=(progress,), daemon=True)
+            self._thread.start()
+        self.status = "startet …" if on else "aus"
+
+    def _worker(self, progress):
+        import time as _t
+        try:
+            self.status = "lade Spracherkennung …"
+            model = _whisper_model(lambda m: setattr(self, "status", m))
+        except Exception as e:
+            self.status = f"Fehler: {e}"
+            self.enabled = False
+            return
+        self.status = "aktiv"
+        last = self.wabs
+        win, step = int(6 * SR), int(1.5 * SR)
+        while self.enabled:
+            if self.wabs - last < step:
+                _t.sleep(0.15)
+                continue
+            last = self.wabs
+            n = min(win, last, self.size - SR)
+            with self.lock:
+                chunk = self._get(last - n, n)
+            start_abs = last - n
+            mono = chunk.mean(axis=1)
+            if float(np.sqrt(np.mean(mono ** 2))) < 0.003:
+                continue
+            g = np.gcd(SR, 16000)
+            m16 = signal.resample_poly(mono, 16000 // g, SR // g).astype(np.float32)
+            t0 = _t.time()
+            try:
+                segs, _ = model.transcribe(m16, word_timestamps=True, vad_filter=False, beam_size=1,
+                                           condition_on_previous_text=False, hotwords=" ".join(self.HOT))
+                words = [w for sg in segs for w in (sg.words or [])]
+            except Exception as e:
+                self.status = f"Fehler: {e}"
+                continue
+            took = _t.time() - t0
+            self.slow = took > self.delay - 2.0
+            new = []
+            for w in words:
+                if BAD_RE.search(w.word.strip()):
+                    a = start_abs + int((w.start - 0.08) * SR)
+                    b = start_abs + int((w.end + 0.10) * SR)
+                    new.append((a, b))
+            if new:
+                with self.lock:
+                    for a, b in new:
+                        if b <= self.rabs:
+                            continue          # zu spaet erkannt (schon gespielt)
+                        dup = any(a < c1 and b > c0 for c0, c1 in self.cuts)
+                        self.cuts = [(min(a, c0), max(b, c1)) if (a < c1 and b > c0) else (c0, c1)
+                                     for c0, c1 in self.cuts]
+                        if not dup:
+                            self.cuts.append((a, b))
+                            self.count += 1
+            self.status = ("aktiv – PC zu langsam, manche Wörter rutschen durch" if self.slow else "aktiv")
 
 
 class PitchShifter:
@@ -780,11 +933,11 @@ class Engine:
         self.comp2 = Compressor(target=0.40, max_gain=5.0)   # Mega-Boost: maximal laut
         self.boost = 0  # 0 = aus, 1 = Boost, 2 = Mega-Boost
         self.sfx = SfxPlayer()
-        self.app_ring = Ring(SR, 2)   # Ton einer anderen App (z. B. Spotify)
+        self.app_ring = LiveCensor()  # Ton einer anderen App (z. B. Spotify), optional live zensiert
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
-        self.dc_ring = Ring(SR, 2)    # Discord-Call (Stimmen deiner Freunde) -> Roblox
+        self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0
         self.dc_on = False
         self.preview = SfxPlayer()  # Vorhoeren beim Schneiden: nur Kopfhoerer, nicht Roblox
@@ -1154,7 +1307,15 @@ class AppCapture:
 _WHISPER = {}
 
 
+_WHISPER_LOCK = threading.Lock()
+
+
 def _whisper_model(progress):
+    with _WHISPER_LOCK:
+        return _whisper_model_inner(progress)
+
+
+def _whisper_model_inner(progress):
     if "m" in _WHISPER:
         return _WHISPER["m"]
     try:

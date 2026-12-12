@@ -1,0 +1,2118 @@
+#!/usr/bin/env python3
+"""
+CleanVC – Musik, Soundboard & Voicechanger für Voice-Chat (Roblox / Discord)
+
+  Mikrofon ─► Stimmeffekt ─┐
+  Musik ─► Clean-Kette ────┤
+  Soundboard ──────────────┼─► Mixer ─► Limiter ─► "CABLE Input" ─► Roblox / Discord (Mikro = "CABLE Output")
+  App-Sound (z. B. Spotify)┘                  └─► deine Kopfhörer (Mithören)
+"""
+import os
+import sys
+import json
+import queue
+import random
+import threading
+import traceback
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE_DIR)
+
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, simpledialog, colorchooser
+
+import numpy as np
+import core
+from core import (SR, APP, CONFIG, AUDIO_EXT, SOUND_DIR, LYR_CACHE, VOICEMOD_CACHE, sd, sf, re, shutil, BAD_RE,
+                  get_lyrics, cached_words, transcribe_words, locate_words,
+                  Player, VoiceFX, Engine, AppCapture, list_audio_apps, check_song, yt_to_mp3, find_cover,
+                  find_bad_words, censor_song, make_beep, keyboard, list_devices, fmt, _fetch_lyrics, _clean_title,
+                  VERSION, check_update, install_update)
+
+try:
+    from PIL import Image, ImageTk, ImageDraw
+except Exception:
+    Image = None
+
+    def _install_pillow():
+        core._pip("pillow")
+    threading.Thread(target=_install_pillow, daemon=True).start()
+
+# ───────────────────────────── Designs ─────────────────────────────
+
+THEMES = {
+    "Spotify": dict(bg="#121212", side="#000000", panel="#181818", card="#222224", hover="#2c2c2f",
+                    fg="#f4f4f5", muted="#a1a1aa", acc="#1ed760", acc_fg="#000000"),
+    "Discord": dict(bg="#313338", side="#1e1f22", panel="#2b2d31", card="#383a40", hover="#43454c",
+                    fg="#f2f3f5", muted="#a3a6ad", acc="#5865f2", acc_fg="#ffffff"),
+    "Neon": dict(bg="#0b0f15", side="#05080c", panel="#111720", card="#17202b", hover="#202c3a",
+                 fg="#e8f8ff", muted="#7f93a8", acc="#00e5ff", acc_fg="#001318"),
+}
+RED, ORANGE, GREEN = "#ff5a5f", "#ffb020", "#2fd27a"
+FONT = "Segoe UI"
+
+
+def _lum(hexcol):
+    r, g, b = (int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def tile_color(name):
+    cols = ["#e8505b", "#f9a826", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#22c55e", "#f97316", "#06b6d4"]
+    return cols[sum(map(ord, name)) % len(cols)]
+
+
+class Slider(tk.Canvas):
+    """Schieberegler im App-Look (statt grauem Standard-Regler)."""
+
+    def __init__(self, parent, var, maxv, command, T, length=200, minv=0):
+        super().__init__(parent, height=18, width=length, bg=parent["bg"], highlightthickness=0, cursor="hand2")
+        self.var, self.maxv, self.minv, self.command, self.T = var, maxv, minv, command, T
+        self.hover = False
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Button-1>", self._set)
+        self.bind("<B1-Motion>", self._set)
+        self.bind("<Enter>", lambda e: (setattr(self, "hover", True), self.draw()))
+        self.bind("<Leave>", lambda e: (setattr(self, "hover", False), self.draw()))
+        self.bind("<MouseWheel>", lambda e: self._step(1 if e.delta > 0 else -1))
+        var.trace_add("write", lambda *a: self.draw())
+
+    def _step(self, d):
+        v = min(self.maxv, max(self.minv, self.var.get() + d * (self.maxv - self.minv) / 50))
+        self.var.set(v)
+        self.command(v)
+
+    def _set(self, e):
+        w = max(1, self.winfo_width() - 14)
+        v = self.minv + min(1, max(0, (e.x - 7) / w)) * (self.maxv - self.minv)
+        self.var.set(v)
+        self.command(v)
+
+    def draw(self):
+        try:
+            self.delete("all")
+            w = self.winfo_width()
+            frac = (self.var.get() - self.minv) / max(1e-9, self.maxv - self.minv)
+            x = 7 + (w - 14) * min(1, max(0, frac))
+            self.create_line(7, 9, w - 7, 9, fill=self.T["card"], width=5, capstyle="round")
+            self.create_line(7, 9, x, 9, fill=self.T["acc"], width=5, capstyle="round")
+            r = 7 if self.hover else 6
+            self.create_oval(x - r, 9 - r, x + r, 9 + r, fill=self.T["fg"], outline="")
+        except tk.TclError:
+            pass
+
+
+class App(tk.Tk):
+    PROFILE_DEFAULTS = {
+        "roblox": dict(music=100, boost=1, vopt=True, lock=True, duck=True, mic_vol=0, mic_on=False),
+        "discord": dict(music=100, boost=0, vopt=False, lock=False, duck=True, mic_vol=0, mic_on=False),
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.title("CleanVC")
+        self.geometry("1200x820")
+        self.minsize(1050, 700)
+        self.cfg = {}
+        try:
+            with open(CONFIG, encoding="utf-8") as f:
+                self.cfg = json.load(f)
+        except Exception:
+            pass
+        self.player = Player()
+        self.fx = VoiceFX()
+        self.engine = Engine(self.player, self.fx)
+        self.appcap = AppCapture(self.engine.app_ring)
+        self.hotq = queue.Queue()
+        self.checkq = queue.Queue()
+        self.coverq = queue.Queue()
+        self.playlist, self.sounds, self.trims, self.profiles = [], [], {}, {}
+        self.current, self.sel, self.sb_sel = -1, -1, -1
+        self.checks, self.durs, self.imgs = {}, {}, {}
+        try:
+            with open(LYR_CACHE, encoding="utf-8") as f:
+                self.checks = json.load(f)
+        except Exception:
+            pass
+        self.ins, self.outs = list_devices() if sd else ([], [])
+        self._init_vars()
+        self._load_state()
+        threading.Thread(target=self._check_worker, daemon=True).start()
+        threading.Thread(target=self._cover_worker, daemon=True).start()
+        self.censorq = queue.Queue()
+        self.censoring = set()
+        threading.Thread(target=self._censor_worker, daemon=True).start()
+        self.page = "music"
+        self._build_ui()
+        self._apply_profile(self.target.get())
+        for p in self.playlist:
+            self._queue_check(p)
+            self.coverq.put(p)
+        self._hotkeys()
+        for v in (self.cen_mode, self.cen_freq, self.cen_vol, self.cen_sound):
+            v.trace_add("write", self._beep_changed)
+        ico = os.path.join(BASE_DIR, "CleanVC.ico")
+        if os.path.exists(ico):
+            try:
+                self.iconbitmap(ico)
+            except Exception:
+                pass
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.after(100, self._poll)
+        self.after(700, self._autostart)
+        self.after(3000, lambda: self.check_updates(silent=True))
+
+    # ═════════════════════════════ Zustand ═════════════════════════════
+    def _init_vars(self):
+        V = tk
+        self.mic_var, self.out_var, self.mon_var = V.StringVar(), V.StringVar(), V.StringVar()
+        self.vol_music, self.vol_mic = V.DoubleVar(value=100), V.DoubleVar(value=0)
+        self.vol_mon, self.vol_duck = V.DoubleVar(value=60), V.DoubleVar(value=35)
+        self.vol_sfx, self.vol_app = V.DoubleVar(value=90), V.DoubleVar(value=80)
+        self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
+        self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=False), V.BooleanVar(value=True), V.BooleanVar(value=False)
+        self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
+        self.shuffle, self.loop = V.BooleanVar(value=False), V.BooleanVar(value=True)
+        self.fx_var = V.StringVar(value="Normal")
+        self.yt_var, self.yt_sb_var = V.StringVar(), V.StringVar()
+        self.sb_mode = V.StringVar(value="overlap")       # overlap | exclusive | toggle
+        self.cen_mode = V.StringVar(value="beep")          # beep | sound | silence
+        self.cen_freq, self.cen_vol = V.DoubleVar(value=1000), V.DoubleVar(value=50)
+        self.cen_sound = V.StringVar(value="")
+        self.theme_name = V.StringVar(value="Spotify")
+        self.accent = ""
+        self.app_sel = V.StringVar(value="")
+        self.status_txt = V.StringVar(value="")
+        self.hear_beep = V.BooleanVar(value=True)
+        self.stable = V.BooleanVar(value=True)
+        self.auto_censor = V.BooleanVar(value=True)
+        self.mic_hpf, self.mic_auto = V.BooleanVar(value=True), V.BooleanVar(value=False)
+        self.mic_bass, self.mic_treble, self.mic_gate = V.DoubleVar(value=0), V.DoubleVar(value=0), V.DoubleVar(value=0)
+
+    def _load_state(self):
+        c = self.cfg
+        self.playlist = [p for p in c.get("playlist", []) if os.path.exists(p)]
+        self.sounds = [x for x in c.get("sounds", []) if os.path.exists(x.get("path", ""))]
+        self.trims = {k: tuple(v) for k, v in c.get("trims", {}).items()}
+        self.profiles = c.get("profiles", {})
+        for key, var in [("mon_vol", self.vol_mon), ("duck_lvl", self.vol_duck), ("sfx_vol", self.vol_sfx),
+                         ("app_vol", self.vol_app), ("cen_freq", self.cen_freq), ("cen_vol", self.cen_vol)]:
+            if key in c:
+                var.set(c[key])
+        for key, var in [("fx", self.fx_var), ("sb_mode", self.sb_mode), ("cen_mode", self.cen_mode),
+                         ("cen_sound", self.cen_sound), ("theme", self.theme_name), ("target", self.target)]:
+            if key in c:
+                var.set(c[key])
+        if self.theme_name.get() not in THEMES:
+            self.theme_name.set("Spotify")
+        self.accent = c.get("accent", "")
+        self.hear_beep.set(c.get("hear_beep", True))
+        self.stable.set(c.get("stable", True))
+        self.engine.stable = self.stable.get()
+        self.auto_censor.set(c.get("auto_censor", True))
+        mp = c.get("mic_proc", {})
+        self.mic_hpf.set(mp.get("hpf", True))
+        self.mic_auto.set(mp.get("auto", False))
+        self.mic_bass.set(mp.get("bass", 0))
+        self.mic_treble.set(mp.get("treble", 0))
+        self.mic_gate.set(mp.get("gate", 0))
+        self._apply_mic()
+        self.engine.hear_beep = self.hear_beep.get()
+        self.shuffle.set(c.get("shuffle", False))
+        self.loop.set(c.get("loop", True))
+        ins = [l for l, _ in self.ins]
+        outs = [l for l, _ in self.outs]
+
+        def pick(saved, pool, pref):
+            if saved in pool:
+                return saved
+            for key in pref:
+                for l in pool:
+                    if all(k.lower() in l.lower() for k in key):
+                        return l
+            return pool[0] if pool else ""
+        dmic = dout = ""
+        try:
+            dmic = sd.query_devices(sd.default.device[0])["name"]
+            dout = sd.query_devices(sd.default.device[1])["name"]
+        except Exception:
+            pass
+        self.mic_var.set(pick(c.get("mic"), ins, [(dmic[:25], "MME"), (dmic[:25],)]))
+        self.out_var.set(pick(c.get("out"), outs, [("CABLE Input", "MME"), ("CABLE Input",)]))
+        self.mon_var.set(pick(c.get("mon"), ["(aus)"] + outs, [(dout[:25], "MME"), (dout[:25],)]))
+        if "roblox" not in self.profiles and "music" in c:   # alte Einstellungen uebernehmen
+            b = c.get("boost", 0)
+            self.profiles["roblox"] = dict(music=c.get("music", 100), boost=2 if b is True else int(b or 0),
+                                           vopt=True, lock=c.get("roblox_mode", True), duck=True,
+                                           mic_vol=c.get("mic_vol", 0), mic_on=c.get("mic_on", False))
+        self.fx.set(self.fx_var.get())
+        self.engine.sfx.volume = self.vol_sfx.get() / 100
+        self.engine.app_vol = self.vol_app.get() / 100
+        self.engine.mon_vol = self.vol_mon.get() / 100
+        self.engine.duck_level = self.vol_duck.get() / 100
+
+    def _save(self):
+        prof = dict(self.profiles)
+        prof[self.target.get()] = self._collect_profile()
+        cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
+                   mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
+                   app_vol=self.vol_app.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
+                   cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
+                   cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
+                   shuffle=self.shuffle.get(), loop=self.loop.get(), hear_beep=self.hear_beep.get(), stable=self.stable.get(),
+                   auto_censor=self.auto_censor.get(),
+                   mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
+                                 treble=self.mic_treble.get(), gate=self.mic_gate.get()))
+        try:
+            with open(CONFIG, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+
+    # ═════════════════════════════ Design / Bausteine ═════════════════════════════
+    @property
+    def T(self):
+        t = dict(THEMES[self.theme_name.get()])
+        if self.accent:
+            t["acc"] = self.accent
+            t["acc_fg"] = "#000000" if _lum(self.accent) > 140 else "#ffffff"
+        return t
+
+    def _style(self):
+        T = self.T
+        s = ttk.Style(self)
+        s.theme_use("clam")
+        s.configure(".", background=T["bg"], foreground=T["fg"], fieldbackground=T["card"], bordercolor=T["card"],
+                    lightcolor=T["card"], darkcolor=T["card"], troughcolor=T["card"], font=(FONT, 9))
+        s.configure("Horizontal.TScale", background=T["acc"], troughcolor=T["card"], sliderthickness=14,
+                    bordercolor=T["panel"], lightcolor=T["acc"], darkcolor=T["acc"])
+        s.configure("TCombobox", fieldbackground=T["card"], background=T["card"], foreground=T["fg"],
+                    arrowcolor=T["fg"], selectbackground=T["card"], selectforeground=T["fg"], padding=5)
+        s.map("TCombobox", fieldbackground=[("readonly", T["card"])], foreground=[("readonly", T["fg"])],
+              selectbackground=[("readonly", T["card"])], selectforeground=[("readonly", T["fg"])],
+              background=[("readonly", T["card"])])
+        s.layout("Slim.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        s.configure("Slim.Vertical.TScrollbar", background=T["card"], troughcolor=T["bg"], bordercolor=T["bg"],
+                    lightcolor=T["card"], darkcolor=T["card"], gripcount=0, width=8, arrowsize=8)
+        s.map("Slim.Vertical.TScrollbar", background=[("active", T["hover"]), ("pressed", T["muted"])],
+              lightcolor=[("active", T["hover"])], darkcolor=[("active", T["hover"])])
+        self.option_add("*TCombobox*Listbox.background", T["card"])
+        self.option_add("*TCombobox*Listbox.foreground", T["fg"])
+        self.option_add("*TCombobox*Listbox.selectBackground", T["acc"])
+        self.option_add("*TCombobox*Listbox.selectForeground", T["acc_fg"])
+
+    def lbl(self, parent, text="", size=9, bold=False, muted=False, bg=None, **kw):
+        T = self.T
+        fg = kw.pop("fg", None) or (T["muted"] if muted else T["fg"])
+        kw.setdefault("anchor", "w")
+        return tk.Label(parent, text=text, bg=bg or parent["bg"], fg=fg,
+                        font=(FONT, size, "bold" if bold else "normal"), **kw)
+
+    def btn(self, parent, text, cmd, accent=False, small=False, width=None, bg=None):
+        T = self.T
+        b0 = T["acc"] if accent else (bg or T["card"])
+        hov = T["acc"] if accent else T["hover"]
+        b = tk.Label(parent, text=text, bg=b0, fg=T["acc_fg"] if accent else T["fg"], cursor="hand2",
+                     font=(FONT, 9 if small else 10, "bold"), padx=10 if small else 14, pady=4 if small else 7)
+        if width:
+            b.config(width=width)
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: b.config(bg=hov if not accent else b0))
+        b.bind("<Leave>", lambda e: b.config(bg=b0))
+        return b
+
+    def seg(self, parent, var, options, cmd=None, bg=None):
+        """Segment-Schalter (z. B. Aus | Boost | Mega-Boost)."""
+        T = self.T
+        f = tk.Frame(parent, bg=T["card"], padx=2, pady=2)
+        for val, txt in options:
+            tk.Radiobutton(f, text=txt, value=val, variable=var, indicatoron=False, command=cmd,
+                           bg=T["card"], fg=T["fg"], selectcolor=T["acc"], activebackground=T["hover"],
+                           activeforeground=T["fg"], relief="flat", bd=0, padx=11, pady=4,
+                           font=(FONT, 9, "bold"), cursor="hand2", highlightthickness=0).pack(side="left", padx=1)
+        return f
+
+    def toggle(self, parent, text, var, cmd=None):
+        T = self.T
+        return tk.Checkbutton(parent, text=text, variable=var, command=cmd, bg=parent["bg"], fg=T["fg"],
+                              selectcolor=T["card"], activebackground=parent["bg"], activeforeground=T["fg"],
+                              font=(FONT, 9), highlightthickness=0, bd=0, cursor="hand2", anchor="w")
+
+    def slider(self, parent, text, var, cb, maxv=100, width=None, unit="%", minv=0):
+        T = self.T
+        row = tk.Frame(parent, bg=parent["bg"])
+        self.lbl(row, text, width=14).pack(side="left")
+        val = self.lbl(row, f"{int(var.get())}{unit}", muted=True, width=7)
+        var.trace_add("write", lambda *a: val.config(text=f"{int(var.get())}{unit}") if val.winfo_exists() else None)
+        Slider(row, var, maxv, lambda v: cb(float(v)), T, length=width or 200, minv=minv).pack(
+            side="left", fill="x", expand=True, padx=6)
+        val.pack(side="left")
+        return row
+
+    def card(self, parent, title=None, pad=14):
+        T = self.T
+        c = tk.Frame(parent, bg=T["panel"], padx=pad, pady=pad)
+        if title:
+            self.lbl(c, title, 11, bold=True).pack(anchor="w", pady=(0, 8))
+        return c
+
+    def scroll_area(self, parent):
+        T = self.T
+        outer = tk.Frame(parent, bg=T["bg"])
+        cv = tk.Canvas(outer, bg=T["bg"], highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview, style="Slim.Vertical.TScrollbar")
+        inner = tk.Frame(cv, bg=T["bg"])
+        win = cv.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        def wheel(e):
+            cv.yview_scroll(int(-e.delta / 120) if e.delta else (1 if e.num == 5 else -1), "units")
+        for w in (cv, inner):
+            w.bind("<Enter>", lambda e: (cv.bind_all("<MouseWheel>", wheel), cv.bind_all("<Button-4>", wheel),
+                                         cv.bind_all("<Button-5>", wheel)))
+            w.bind("<Leave>", lambda e: (cv.unbind_all("<MouseWheel>"), cv.unbind_all("<Button-4>"),
+                                         cv.unbind_all("<Button-5>")))
+        outer.canvas = cv
+        return outer, inner
+
+    def cover_img(self, path, size, name=""):
+        """Cover-Bild als PhotoImage (oder bunte Kachel mit Anfangsbuchstabe)."""
+        key = (path, size)
+        if key in self.imgs:
+            return self.imgs[key]
+        img = None
+        if Image is not None:
+            cf = core._cover_file(path) if path else None
+            try:
+                if cf and os.path.exists(cf):
+                    im = Image.open(cf).convert("RGB")
+                    w, h = im.size
+                    m = min(w, h)
+                    im = im.crop(((w - m) // 2, (h - m) // 2, (w + m) // 2, (h + m) // 2)).resize((size, size), Image.LANCZOS)
+                else:
+                    im = Image.new("RGB", (size, size), tile_color(name or "?"))
+                    d = ImageDraw.Draw(im)
+                    ch = (name.strip()[:1] or "♪").upper()
+                    from PIL import ImageFont
+                    fnt = None
+                    fonts = ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf") if ch.isalnum() else \
+                        ("seguisym.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf")
+                    for fn in fonts:
+                        try:
+                            fnt = ImageFont.truetype(fn, int(size * 0.45))
+                            break
+                        except Exception:
+                            pass
+                    if fnt is None:
+                        fnt = ImageFont.load_default()
+                    d.text((size / 2, size / 2), ch, fill="white", anchor="mm", font=fnt)
+                mask = Image.new("L", (size, size), 0)
+                ImageDraw.Draw(mask).rounded_rectangle([0, 0, size - 1, size - 1], radius=max(4, size // 8), fill=255)
+                bgc = Image.new("RGB", (size, size), self.T["panel"])
+                bgc.paste(im, (0, 0), mask)
+                img = ImageTk.PhotoImage(bgc)
+            except Exception:
+                img = None
+        if img is not None and path:
+            if os.path.exists(core._cover_file(path)):
+                self.imgs[key] = img
+        return img
+
+    # ═════════════════════════════ Oberfläche ═════════════════════════════
+    def _build_ui(self):
+        for w in self.winfo_children():
+            w.destroy()
+        self.imgs = {}
+        T = self.T
+        self._style()
+        self.configure(bg=T["bg"])
+        root = tk.Frame(self, bg=T["bg"])
+        root.pack(fill="both", expand=True)
+        self._build_playerbar(root)
+        body = tk.Frame(root, bg=T["bg"])
+        body.pack(fill="both", expand=True)
+        self._build_sidebar(body)
+        self.main = tk.Frame(body, bg=T["bg"])
+        self.main.pack(side="left", fill="both", expand=True)
+        self.pages = {}
+        for name, fn in [("music", self._page_music), ("sounds", self._page_sounds), ("mic", self._page_mic),
+                         ("app", self._page_app), ("settings", self._page_settings)]:
+            f = tk.Frame(self.main, bg=T["bg"])
+            fn(f)
+            self.pages[name] = f
+        self.show(self.page)
+
+    def show(self, name):
+        self.page = name
+        for n, f in self.pages.items():
+            f.pack_forget()
+        self.pages[name].pack(fill="both", expand=True, padx=22, pady=(18, 10))
+        T = self.T
+        for n, b in self.nav.items():
+            on = n == name
+            b.config(bg=T["card"] if on else T["side"], fg=T["fg"] if on else T["muted"])
+            b.marker.config(bg=T["acc"] if on else T["side"])
+
+    def _build_sidebar(self, body):
+        T = self.T
+        sb = tk.Frame(body, bg=T["side"], width=230)
+        sb.pack(side="left", fill="y")
+        sb.pack_propagate(False)
+        head = tk.Frame(sb, bg=T["side"])
+        head.pack(fill="x", padx=18, pady=(20, 18))
+        logo = tk.Canvas(head, width=34, height=34, bg=T["side"], highlightthickness=0)
+        logo.create_oval(2, 2, 32, 32, fill=T["acc"], outline="")
+        logo.create_text(17, 17, text="♪", fill=T["acc_fg"], font=(FONT, 14, "bold"))
+        logo.pack(side="left")
+        self.lbl(head, "CleanVC", 16, bold=True).pack(side="left", padx=10)
+        self.nav = {}
+        for key, txt in [("music", "🎵   Musik"), ("sounds", "🔊   Soundboard"), ("mic", "🎙   Mikrofon"),
+                         ("app", "🎧   App-Sound"), ("settings", "⚙   Einstellungen")]:
+            row = tk.Frame(sb, bg=T["side"])
+            row.pack(fill="x", padx=10, pady=1)
+            mk = tk.Frame(row, bg=T["side"], width=4)
+            mk.pack(side="left", fill="y")
+            b = tk.Label(row, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 11, "bold"), anchor="w",
+                         padx=14, pady=10, cursor="hand2")
+            b.pack(side="left", fill="x", expand=True)
+            b.marker = mk
+            b.bind("<Button-1>", lambda e, k=key: self.show(k))
+            self.nav[key] = b
+        tk.Frame(sb, bg=T["card"], height=1).pack(fill="x", padx=18, pady=16)
+        self.lbl(sb, "ICH SPIELE GERADE AUF", 8, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=20)
+        tg = tk.Frame(sb, bg=T["side"])
+        tg.pack(fill="x", padx=18, pady=(6, 4))
+        for val, txt in [("roblox", "🎮  Roblox"), ("discord", "💬  Discord")]:
+            tk.Radiobutton(tg, text=txt, value=val, variable=self.target, indicatoron=False, command=self._switch_target,
+                           bg=T["card"], fg=T["fg"], selectcolor=T["acc"] if val == "roblox" else "#5865f2",
+                           activebackground=T["hover"], activeforeground=T["fg"], relief="flat", bd=0, pady=7,
+                           font=(FONT, 10, "bold"), cursor="hand2", highlightthickness=0).pack(fill="x", pady=2)
+        self.target_hint = self.lbl(sb, "", 8, muted=True, bg=T["side"], wraplength=190, justify="left")
+        self.target_hint.pack(anchor="w", padx=20, pady=(2, 0))
+        bottom = tk.Frame(sb, bg=T["side"])
+        bottom.pack(side="bottom", fill="x", padx=18, pady=16)
+        self.conn_lbl = self.lbl(bottom, "● Verbindung aus", 9, bold=True, bg=T["side"], fg=RED)
+        self.conn_lbl.pack(anchor="w")
+        self.meter = tk.Canvas(bottom, height=6, bg=T["card"], highlightthickness=0)
+        self.meter.pack(fill="x", pady=(6, 10))
+        hk = "F7 Zurück · F9 Play/Pause\nF10 Weiter · F8 Mikro" if keyboard else "Hotkeys aus (Paket fehlt)"
+        self.lbl(bottom, hk, 8, muted=True, bg=T["side"], justify="left").pack(anchor="w")
+
+    def _build_playerbar(self, root):
+        T = self.T
+        bar = tk.Frame(root, bg=T["side"], height=92)
+        bar.pack(side="bottom", fill="x")
+        bar.pack_propagate(False)
+        tk.Frame(root, bg=T["card"], height=1).pack(side="bottom", fill="x")
+        left = tk.Frame(bar, bg=T["side"], width=330)
+        left.pack(side="left", fill="y", padx=(16, 0))
+        left.pack_propagate(False)
+        self.pb_cover = tk.Label(left, bg=T["side"])
+        self.pb_cover.pack(side="left", pady=14)
+        tx = tk.Frame(left, bg=T["side"])
+        tx.pack(side="left", fill="x", expand=True, padx=12)
+        self.pb_title = self.lbl(tx, "Nichts ausgewählt", 10, bold=True, bg=T["side"])
+        self.pb_title.pack(anchor="w", pady=(22, 0))
+        self.pb_sub = self.lbl(tx, "", 8, muted=True, bg=T["side"], textvariable=self.status_txt)
+        self.pb_sub.pack(anchor="w")
+        right = tk.Frame(bar, bg=T["side"])
+        right.pack(side="right", fill="y", padx=16)
+        rt = tk.Frame(right, bg=T["side"])
+        rt.pack(pady=(16, 4), anchor="e")
+        self.lbl(rt, "Lauter:", 8, muted=True, bg=T["side"]).pack(side="left", padx=(0, 6))
+        self.seg(rt, self.boost, [(0, "Aus"), (1, "Boost"), (2, "Mega")],
+                 cmd=lambda: setattr(self.engine, "boost", self.boost.get())).pack(side="left")
+        rb = tk.Frame(right, bg=T["side"])
+        rb.pack(anchor="e")
+        self.lbl(rb, "🔈", 10, bg=T["side"]).pack(side="left")
+        self.music_vol_lbl = self.lbl(rb, f"{int(self.vol_music.get())}%", 8, muted=True, bg=T["side"], width=5)
+
+        def mv(v):
+            self.player.volume = float(v) / 100
+            self.music_vol_lbl.config(text=f"{int(float(v))}%")
+        Slider(rb, self.vol_music, 200, mv, T, length=150).pack(side="left", padx=6)
+        self.vol_music.trace_add("write", lambda *a: self.music_vol_lbl.config(text=f"{int(self.vol_music.get())}%")
+                                 if self.music_vol_lbl.winfo_exists() else None)
+        self.music_vol_lbl.pack(side="left")
+        mid = tk.Frame(bar, bg=T["side"])
+        mid.pack(side="left", fill="both", expand=True, padx=20)
+        ctr = tk.Frame(mid, bg=T["side"])
+        ctr.pack(pady=(14, 4))
+        for txt, cmd in [("⇄", self._toggle_shuffle), ("⏮", self.prev_track)]:
+            b = tk.Label(ctr, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15), cursor="hand2", padx=8)
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+            b.pack(side="left")
+            if txt == "⇄":
+                self.shuf_btn = b
+        self.play_btn = tk.Canvas(ctr, width=40, height=40, bg=T["side"], highlightthickness=0, cursor="hand2")
+        self.play_btn.pack(side="left", padx=10)
+        self.play_btn.bind("<Button-1>", lambda e: self.play_pause())
+        for txt, cmd in [("⏭", lambda: self.next_track(False)), ("↻", self._toggle_loop)]:
+            b = tk.Label(ctr, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15), cursor="hand2", padx=8)
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+            b.pack(side="left")
+            if txt == "↻":
+                self.loop_btn = b
+        pr = tk.Frame(mid, bg=T["side"])
+        pr.pack(fill="x")
+        self.t_now = self.lbl(pr, "0:00", 8, muted=True, bg=T["side"], width=5)
+        self.t_now.pack(side="left")
+        self.prog = tk.Canvas(pr, height=14, bg=T["side"], highlightthickness=0, cursor="hand2")
+        self.prog.pack(side="left", fill="x", expand=True, padx=6)
+        self.prog.bind("<Button-1>", self._seek_click)
+        self.t_len = self.lbl(pr, "0:00", 8, muted=True, bg=T["side"], width=5)
+        self.t_len.pack(side="left")
+        self._draw_play()
+        self._refresh_mode_btns()
+        self._update_playerbar_info()
+
+    def _draw_play(self):
+        T = self.T
+        c = self.play_btn
+        c.delete("all")
+        c.create_oval(2, 2, 38, 38, fill=T["fg"], outline="")
+        if self.player.playing:
+            c.create_rectangle(14, 12, 18, 28, fill=T["side"], outline="")
+            c.create_rectangle(22, 12, 26, 28, fill=T["side"], outline="")
+        else:
+            c.create_polygon(16, 11, 16, 29, 29, 20, fill=T["side"], outline="")
+        self._play_state = self.player.playing
+
+    def _refresh_mode_btns(self):
+        T = self.T
+        self.shuf_btn.config(fg=T["acc"] if self.shuffle.get() else T["muted"])
+        self.loop_btn.config(fg=T["acc"] if self.loop.get() else T["muted"])
+
+    def _toggle_shuffle(self):
+        self.shuffle.set(not self.shuffle.get())
+        self._refresh_mode_btns()
+
+    def _toggle_loop(self):
+        self.loop.set(not self.loop.get())
+        self._refresh_mode_btns()
+
+    def _update_playerbar_info(self):
+        if 0 <= self.current < len(self.playlist):
+            p = self.playlist[self.current]
+            name = os.path.splitext(os.path.basename(p))[0]
+            self.pb_title.config(text=name[:42] + ("…" if len(name) > 42 else ""))
+            img = self.cover_img(p, 60, name)
+        else:
+            self.pb_title.config(text="Nichts ausgewählt")
+            img = self.cover_img(None, 60, "♪")
+        if img:
+            self.pb_cover.config(image=img)
+            self.pb_cover.image = img
+
+    # ───────────── Seite: Musik ─────────────
+    def _page_music(self, page):
+        T = self.T
+        top = tk.Frame(page, bg=T["bg"])
+        top.pack(fill="x")
+        self.lbl(top, "Musik", 22, bold=True).pack(side="left")
+        self.lock_btn = tk.Label(top, cursor="hand2", font=(FONT, 9, "bold"), padx=12, pady=6)
+        self.lock_btn.pack(side="right")
+        self.auto_btn = tk.Label(top, cursor="hand2", font=(FONT, 9, "bold"), padx=12, pady=6)
+        self.auto_btn.pack(side="right", padx=6)
+        self.auto_btn.bind("<Button-1>", lambda e: (self.auto_censor.set(not self.auto_censor.get()), self._auto_changed()))
+        self.lock_btn.bind("<Button-1>", lambda e: (self.lock.set(not self.lock.get()), self._lock_changed()))
+        # Suche / YouTube
+        sr = tk.Frame(page, bg=T["panel"], padx=10, pady=10)
+        sr.pack(fill="x", pady=(14, 10))
+        ent = tk.Entry(sr, textvariable=self.yt_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                       relief="flat", font=(FONT, 10), highlightthickness=0)
+        ent.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
+        ent.bind("<Return>", lambda e: self.yt_download("playlist"))
+        self._placeholder(ent, self.yt_var, "🔎  YouTube-Link oder Songname eingeben …")
+        self.btn(sr, "⬇  Laden", lambda: self.yt_download("playlist"), accent=True).pack(side="left", padx=2)
+        self.btn(sr, "📥 Mehrere", self.batch_dialog).pack(side="left", padx=2)
+        self.btn(sr, "+ Dateien", self.add_files).pack(side="left", padx=2)
+        self.btn(sr, "+ Ordner", self.add_folder).pack(side="left", padx=2)
+        # Aktionen fuer ausgewaehlten Song
+        act = tk.Frame(page, bg=T["bg"])
+        act.pack(fill="x", pady=(0, 8))
+        for txt, cmd in [("▶ Abspielen", lambda: self.play_index(self.sel) if self.sel >= 0 else None),
+                         ("📝 Songtext", self.lyrics_selected), ("✂ Schneiden", self.cut_song),
+                         ("🧼 Zensieren", self.censor_selected),
+                         ("Jugendfrei ändern", self.toggle_flag), ("Neu prüfen", self.recheck_sel),
+                         ("Entfernen", self.remove_sel)]:
+            self.btn(act, txt, cmd, small=True).pack(side="left", padx=(0, 4))
+        self.count_lbl = self.lbl(act, "", 8, muted=True)
+        self.count_lbl.pack(side="right")
+        hdr = tk.Frame(page, bg=T["bg"])
+        hdr.pack(fill="x", padx=(10, 22))
+        self.lbl(hdr, "#", 8, muted=True, width=3).pack(side="left")
+        self.lbl(hdr, "TITEL", 8, bold=True, muted=True).pack(side="left", padx=(56, 0))
+        self.lbl(hdr, "DAUER", 8, bold=True, muted=True).pack(side="right")
+        tk.Frame(page, bg=T["card"], height=1).pack(fill="x", pady=(4, 4))
+        area, self.song_box = self.scroll_area(page)
+        area.pack(fill="both", expand=True)
+        self.song_rows = []
+        self._render_songs()
+        self._lock_changed(refresh=False)
+        self._auto_changed()
+
+    def _placeholder(self, ent, var, text):
+        T = self.T
+
+        def show(e=None):
+            if not var.get():
+                ent.delete(0, "end")
+                ent.insert(0, text)
+                ent.config(fg=T["muted"])
+                ent.ph = True
+
+        def hide(e=None):
+            if getattr(ent, "ph", False):
+                ent.delete(0, "end")
+                ent.config(fg=T["fg"])
+                ent.ph = False
+        ent.bind("<FocusIn>", hide, add="+")
+        ent.bind("<FocusOut>", show, add="+")
+        ent.ph = False
+        show()
+
+    def _entry_text(self, var):
+        v = var.get().strip()
+        return "" if v.startswith("🔎") else v
+
+    def _status_of(self, path):
+        c = self.checks.get(path) or {}
+        f = c.get("flag")
+        if c.get("censored"):
+            return "🧼 zensiert", GREEN
+        if path in getattr(self, "censoring", ()):
+            return "🧼 wird zensiert …", ORANGE
+        if f is True:
+            return ("🔒 nicht jugendfrei – gesperrt" if self.lock.get() else "⚠ nicht jugendfrei"), RED
+        if f is None:
+            return "? Songtext nicht gefunden", ORANGE
+        if f == "pending":
+            return "… wird geprüft", self.T["muted"]
+        return "✓ jugendfrei", self.T["muted"]
+
+    def _render_songs(self):
+        T = self.T
+        for w in self.song_box.winfo_children():
+            w.destroy()
+        self.song_rows = []
+        for i, p in enumerate(self.playlist):
+            self.song_rows.append(self._song_row(i, p))
+        if not self.playlist:
+            self.lbl(self.song_box, "Noch keine Songs – oben einen YouTube-Link oder Namen eingeben oder Dateien hinzufügen.",
+                     10, muted=True).pack(pady=40)
+        n = sum(1 for k in range(len(self.playlist)) if self._is_explicit(k))
+        self.count_lbl.config(text=f"{len(self.playlist)} Songs" + (f" · {n} nicht jugendfrei" if n else ""))
+
+    def _song_row(self, i, p):
+        T = self.T
+        name = os.path.splitext(os.path.basename(p))[0]
+        st, col = self._status_of(p)
+        locked = self.lock.get() and self._is_explicit(i)
+        row = tk.Frame(self.song_box, bg=T["bg"], padx=10, pady=6, cursor="hand2")
+        row.pack(fill="x")
+        num = self.lbl(row, "♫" if i == self.current else str(i + 1), 10, width=3,
+                       fg=T["acc"] if i == self.current else T["muted"])
+        num.pack(side="left")
+        img = self.cover_img(p, 44, name)
+        cov = tk.Label(row, bg=T["bg"], image=img) if img else tk.Label(row, text="♪", bg=tile_color(name), fg="white",
+                                                                      width=4, height=2)
+        cov.image = img
+        cov.pack(side="left", padx=(4, 12))
+        tx = tk.Frame(row, bg=T["bg"])
+        tx.pack(side="left", fill="x", expand=True)
+        t1 = self.lbl(tx, name, 10, bold=True, fg=(T["muted"] if locked else (T["acc"] if i == self.current else T["fg"])))
+        t1.pack(anchor="w")
+        tr = self.trims.get(p)
+        extra = f"   ✂ {tr[0]:.0f}s–{tr[1]:.0f}s" if tr and tr[1] else (f"   ✂ ab {tr[0]:.0f}s" if tr else "")
+        t2 = self.lbl(tx, st + extra, 8, fg=col)
+        t2.pack(anchor="w")
+        d = self.durs.get(p)
+        t3 = self.lbl(row, fmt(d) if d else "", 9, muted=True)
+        t3.pack(side="right")
+        widgets = [row, num, cov, tx, t1, t2, t3]
+
+        def paint(bg):
+            for w in widgets:
+                try:
+                    w.config(bg=bg)
+                except Exception:
+                    pass
+        row.paint = paint
+        sel_bg = T["hover"]
+        for w in widgets:
+            w.bind("<Button-1>", lambda e, k=i: self._select_song(k))
+            w.bind("<Double-Button-1>", lambda e, k=i: self.play_index(k))
+            w.bind("<Enter>", lambda e, k=i: self.song_rows[k].paint(T["card"]) if k != self.sel else None)
+            w.bind("<Leave>", lambda e, k=i: self.song_rows[k].paint(T["bg"]) if k != self.sel else None)
+        if i == self.sel:
+            paint(sel_bg)
+        return row
+
+    def _select_song(self, i):
+        T = self.T
+        if 0 <= self.sel < len(self.song_rows):
+            self.song_rows[self.sel].paint(T["bg"])
+        self.sel = i
+        if 0 <= i < len(self.song_rows):
+            self.song_rows[i].paint(T["hover"])
+            c = self.checks.get(self.playlist[i]) or {}
+            self.status_txt.set("Jugendschutz: " + c.get("why", "—"))
+
+    def _auto_changed(self):
+        T = self.T
+        on = self.auto_censor.get()
+        self.auto_btn.config(text="🧼  Auto-Zensur AN" if on else "🧼  Auto-Zensur AUS",
+                             bg=GREEN if on else T["card"], fg="#04210f" if on else T["fg"])
+        if on:
+            for p in list(self.playlist):
+                self._maybe_auto_censor(p)
+
+    def _has_censored(self, path):
+        return any((self.checks.get(p) or {}).get("source") == path for p in self.playlist)
+
+    def _maybe_auto_censor(self, path):
+        c = self.checks.get(path) or {}
+        if (self.auto_censor.get() and c.get("flag") is True and not c.get("censored")
+                and not self._has_censored(path) and path not in self.censoring):
+            self._queue_censor(path)
+
+    def _lock_changed(self, refresh=True):
+        T = self.T
+        on = self.lock.get()
+        self.lock_btn.config(text="🔒  Jugendschutz-Sperre AN" if on else "🔓  Jugendschutz-Sperre AUS",
+                             bg=GREEN if on else T["card"], fg="#04210f" if on else T["fg"])
+        if refresh:
+            self._render_songs()
+            if on and 0 <= self.current < len(self.playlist) and self._is_explicit(self.current) and self.player.playing:
+                self.player.playing = False
+                self.status_txt.set("🔒 Gestoppt – dieser Song ist gesperrt")
+
+    # ───────────── Seite: Soundboard ─────────────
+    def _page_sounds(self, page):
+        T = self.T
+        top = tk.Frame(page, bg=T["bg"])
+        top.pack(fill="x")
+        self.lbl(top, "Soundboard", 22, bold=True).pack(side="left")
+        self.btn(top, "■  Alle stoppen", self.engine.sfx.stop, accent=True).pack(side="right")
+        bar = tk.Frame(page, bg=T["panel"], padx=10, pady=10)
+        bar.pack(fill="x", pady=(14, 8))
+        ent = tk.Entry(bar, textvariable=self.yt_sb_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                       relief="flat", font=(FONT, 10), highlightthickness=0)
+        ent.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
+        ent.bind("<Return>", lambda e: self.yt_download("sound"))
+        self._placeholder(ent, self.yt_sb_var, "🔎  Meme/Sound von YouTube (Link oder Name) …")
+        self.btn(bar, "⬇  Laden", lambda: self.yt_download("sound"), accent=True).pack(side="left", padx=2)
+        self.btn(bar, "+ Sound", self.add_sounds).pack(side="left", padx=2)
+        self.btn(bar, "Voicemod importieren", self.import_voicemod).pack(side="left", padx=2)
+        opt = tk.Frame(page, bg=T["bg"])
+        opt.pack(fill="x", pady=(0, 10))
+        self.lbl(opt, "Wenn ich einen Sound anklicke:", 9, muted=True).pack(side="left", padx=(0, 8))
+        self.seg(opt, self.sb_mode, [("overlap", "Überlagern"), ("exclusive", "Stoppt den alten"),
+                                     ("toggle", "Nochmal klicken = Stopp")]).pack(side="left")
+        sv = tk.Frame(opt, bg=T["bg"])
+        sv.pack(side="right")
+        self.slider(sv, "Lautstärke", self.vol_sfx, lambda v: setattr(self.engine.sfx, "volume", v / 100),
+                    width=140).pack()
+        self.lbl(page, "Klick = abspielen  ·  Rechtsklick = Loop, Schneiden, Umbenennen, Entfernen", 8,
+                 muted=True).pack(anchor="w", pady=(0, 6))
+        area, self.sb_box = self.scroll_area(page)
+        area.pack(fill="both", expand=True)
+        self.sb_tiles = []
+        self._render_sounds()
+
+    def _render_sounds(self):
+        T = self.T
+        for w in self.sb_box.winfo_children():
+            w.destroy()
+        self.sb_tiles = []
+        cols = 6
+        grid = tk.Frame(self.sb_box, bg=T["bg"])
+        grid.pack(fill="x")
+        for c in range(cols):
+            grid.columnconfigure(c, weight=1, uniform="t")
+        for i, snd in enumerate(self.sounds):
+            t = self._sound_tile(grid, i, snd)
+            t.grid(row=i // cols, column=i % cols, padx=5, pady=5, sticky="nsew")
+            self.sb_tiles.append(t)
+        if not self.sounds:
+            self.lbl(self.sb_box, "Noch keine Sounds – füge welche hinzu oder lade sie von YouTube.", 10,
+                     muted=True).pack(pady=40)
+
+    def _sound_tile(self, parent, i, snd):
+        T = self.T
+        playing = self.engine.sfx.is_playing(snd["path"])
+        f = tk.Frame(parent, bg=T["panel"], padx=10, pady=10, cursor="hand2", highlightthickness=2,
+                     highlightbackground=T["acc"] if playing else T["panel"], highlightcolor=T["acc"])
+        ic = tk.Canvas(f, width=56, height=56, bg=T["panel"], highlightthickness=0, cursor="hand2")
+        col = tile_color(snd["name"])
+        ic.create_oval(2, 2, 54, 54, fill=col, outline="")
+        ic.create_text(28, 28, text="■" if playing else "▶", fill="white", font=(FONT, 16, "bold"))
+        ic.pack()
+        name = snd["name"]
+        nl = self.lbl(f, name[:22] + ("…" if len(name) > 22 else ""), 9, bold=True, bg=T["panel"], anchor="center",
+                      justify="center")
+        nl.pack(fill="x", pady=(8, 0))
+        badges = ("🔁 Loop  " if snd.get("loop") else "") + ("✂" if snd.get("start") or snd.get("end") else "")
+        bl = self.lbl(f, badges or " ", 8, muted=True, bg=T["panel"], anchor="center")
+        bl.pack(fill="x")
+        for w in (f, ic, nl, bl):
+            w.bind("<Button-1>", lambda e, k=i: self.play_sound(k))
+            w.bind("<Button-3>", lambda e, k=i: self._sound_menu(e, k))
+        f.icon, f.playing = ic, playing
+        return f
+
+    def _sound_menu(self, e, i):
+        T = self.T
+        snd = self.sounds[i]
+        m = tk.Menu(self, tearoff=0, bg=T["card"], fg=T["fg"], activebackground=T["acc"],
+                    activeforeground=T["acc_fg"], bd=0, font=(FONT, 9))
+        m.add_command(label=("✓ " if snd.get("loop") else "    ") + "Loop (endlos wiederholen)",
+                      command=lambda: (snd.__setitem__("loop", not snd.get("loop")), self._render_sounds()))
+        m.add_command(label="    ✂ Schneiden …", command=lambda: self.cut_sound(i))
+        m.add_command(label="    Umbenennen …", command=lambda: self.rename_sound(i))
+        m.add_command(label="    Als Zensur-Sound verwenden",
+                      command=lambda: (self.cen_sound.set(snd["name"]), self.cen_mode.set("sound"),
+                                       self.status_txt.set(f"Zensur-Sound: {snd['name']}")))
+        m.add_separator()
+        m.add_command(label="    Entfernen", command=lambda: self.remove_sound(i))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def play_sound(self, i):
+        if not (0 <= i < len(self.sounds)):
+            return
+        snd = self.sounds[i]
+        key = snd["path"]
+        mode = self.sb_mode.get()
+        try:
+            if mode == "toggle" and self.engine.sfx.is_playing(key):
+                self.engine.sfx.stop_key(key)
+            else:
+                self.engine.sfx.play(key, snd.get("start", 0), snd.get("end"), loop=snd.get("loop", False),
+                                     key=key, exclusive=(mode == "exclusive"))
+        except Exception as ex:
+            messagebox.showerror(APP, f"Sound konnte nicht abgespielt werden:\n{ex}")
+
+    def _refresh_tiles(self):
+        T = self.T
+        keys = self.engine.sfx.playing_keys()
+        for i, t in enumerate(getattr(self, "sb_tiles", [])):
+            if i >= len(self.sounds):
+                break
+            on = self.sounds[i]["path"] in keys
+            if on != t.playing:
+                t.playing = on
+                t.config(highlightbackground=T["acc"] if on else T["panel"])
+                t.icon.delete("all")
+                t.icon.create_oval(2, 2, 54, 54, fill=tile_color(self.sounds[i]["name"]), outline="")
+                t.icon.create_text(28, 28, text="■" if on else "▶", fill="white", font=(FONT, 16, "bold"))
+
+    # ───────────── Seite: Mikrofon ─────────────
+    def _apply_mic(self):
+        mp = self.engine.mic_proc
+        mp.hpf, mp.autolevel = self.mic_hpf.get(), self.mic_auto.get()
+        mp.bass, mp.treble, mp.gate = self.mic_bass.get(), self.mic_treble.get(), self.mic_gate.get() / 100
+
+    def _page_mic(self, page):
+        T = self.T
+        self.lbl(page, "Mikrofon", 22, bold=True).pack(anchor="w")
+        self.lbl(page, "Stell dein Mikro so ein, wie es bei deinen Freunden ankommen soll. Mit „Mich selbst hören“ "
+                       "hörst du live, wie du klingst.", 9, muted=True, wraplength=820, justify="left").pack(anchor="w", pady=(4, 12))
+        top = self.card(page, None)
+        top.pack(fill="x")
+        r = tk.Frame(top, bg=T["panel"])
+        r.pack(fill="x")
+        self.lbl(r, "Mikrofon", 8, muted=True, bg=T["panel"]).pack(anchor="w")
+        cb = ttk.Combobox(r, textvariable=self.mic_var, values=[l for l, _ in self.ins], state="readonly")
+        cb.pack(fill="x", pady=(2, 8), ipady=2)
+        cb.bind("<<ComboboxSelected>>", lambda e: self._restart_engine())
+        self.lbl(top, "PEGEL  (grün = gut · gelb = laut · rot = zu laut)", 8, bold=True, muted=True,
+                 bg=T["panel"]).pack(anchor="w")
+        self.mic_meter = tk.Canvas(top, height=16, bg=T["card"], highlightthickness=0)
+        self.mic_meter.pack(fill="x", pady=(4, 8))
+        r2 = tk.Frame(top, bg=T["panel"])
+        r2.pack(fill="x")
+        self.toggle(r2, "🎙 Mikro an  (F8)", self.mic_on, lambda: setattr(self.engine, "mic_on", self.mic_on.get())).pack(side="left")
+        self.toggle(r2, "🎧 Mich selbst hören", self.mon_voice,
+                    lambda: setattr(self.engine, "mon_voice", self.mon_voice.get())).pack(side="left", padx=20)
+        cols = tk.Frame(page, bg=T["bg"])
+        cols.pack(fill="x", pady=12)
+        L = self.card(cols, "🎚  Klang")
+        L.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        self.slider(L, "Lautstärke", self.vol_mic, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5),
+                    maxv=200).pack(fill="x", pady=3)
+        self.slider(L, "Bass", self.mic_bass, lambda v: self._apply_mic(), maxv=12, minv=-12, unit=" dB").pack(fill="x", pady=3)
+        self.slider(L, "Höhen", self.mic_treble, lambda v: self._apply_mic(), maxv=12, minv=-12, unit=" dB").pack(fill="x", pady=3)
+        self.lbl(L, "Stimmeffekt", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(8, 2))
+        fx = ttk.Combobox(L, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly")
+        fx.pack(fill="x")
+        fx.bind("<<ComboboxSelected>>", lambda e: self.fx.set(self.fx_var.get()))
+        R = self.card(cols, "🧹  Störgeräusche")
+        R.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        self.slider(R, "Rauschsperre", self.mic_gate, lambda v: self._apply_mic()).pack(fill="x", pady=3)
+        self.lbl(R, "Schaltet das Mikro stumm, solange du nicht redest (Tastatur, Lüfter, Atmen). 0 = aus. "
+                    "Langsam hochziehen, bis Hintergrundgeräusche weg sind.", 8, muted=True, bg=T["panel"],
+                 wraplength=360, justify="left").pack(anchor="w", pady=(0, 8))
+        self.toggle(R, "Brummfilter (tiefes Brummen & Trittschall weg)", self.mic_hpf, self._apply_mic).pack(anchor="w", pady=2)
+        self.toggle(R, "Automatische Lautstärke (leise lauter, laut leiser)", self.mic_auto, self._apply_mic).pack(anchor="w", pady=2)
+        self.toggle(R, "Musik leiser, wenn ich rede", self.duck, lambda: setattr(self.engine, "duck", self.duck.get())).pack(anchor="w", pady=2)
+        self.btn(page, "Alles zurücksetzen", self._reset_mic, small=True).pack(anchor="w")
+
+    def _reset_mic(self):
+        self.mic_bass.set(0)
+        self.mic_treble.set(0)
+        self.mic_gate.set(0)
+        self.mic_hpf.set(True)
+        self.mic_auto.set(False)
+        self.vol_mic.set(100)
+        self.engine.mic_gain = 1.5
+        self._apply_mic()
+
+    def _restart_engine(self):
+        if self.engine.running:
+            self.engine.stop()
+            self.toggle_engine(quiet=True)
+
+    # ───────────── Songtext ─────────────
+    def lyrics_selected(self):
+        if not (0 <= self.sel < len(self.playlist)):
+            messagebox.showinfo(APP, "Wähle zuerst einen Song aus (anklicken).")
+            return
+        path = self.playlist[self.sel]
+        src = (self.checks.get(path) or {}).get("source") or path
+        self._lyrics_window(src)
+
+    def _lyrics_window(self, path):
+        T = self.T
+        name = os.path.splitext(os.path.basename(path))[0]
+        win = tk.Toplevel(self, bg=T["bg"])
+        win.title("📝 Songtext – " + name[:60])
+        win.geometry("780x760")
+        self.lbl(win, "📝  " + name[:70], 13, bold=True, bg=T["bg"]).pack(anchor="w", padx=16, pady=(14, 0))
+        c = self.checks.get(path) or {}
+        st, col = self._status_of(path)
+        self.lbl(win, f"Filter: {st}  –  {c.get('why', '')}", 9, bg=T["bg"], fg=col).pack(anchor="w", padx=16, pady=(2, 0))
+        self.lbl(win, "Rot = vom Filter gefunden  ·  Klick auf ein Wort = zum Zensieren an-/abwählen (gewählte Wörter "
+                      "sind farbig hinterlegt)", 8, muted=True, bg=T["bg"], wraplength=740, justify="left").pack(anchor="w", padx=16, pady=(6, 6))
+        box = tk.Frame(win, bg=T["panel"])
+        box.pack(fill="both", expand=True, padx=16)
+        txt = tk.Text(box, bg=T["panel"], fg=T["fg"], relief="flat", wrap="word", font=(FONT, 11), padx=14, pady=10,
+                      cursor="hand2", highlightthickness=0, spacing1=2, spacing3=2)
+        sb = ttk.Scrollbar(box, orient="vertical", command=txt.yview, style="Slim.Vertical.TScrollbar")
+        txt.configure(yscrollcommand=sb.set)
+        txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        txt.tag_configure("time", foreground=T["muted"], font=(FONT, 9))
+        txt.tag_configure("bad", foreground=RED, font=(FONT, 11, "bold"))
+        txt.tag_configure("pick", background=T["acc"], foreground=T["acc_fg"])
+        txt.tag_configure("muted", foreground=T["muted"])
+        foot = tk.Frame(win, bg=T["bg"])
+        foot.pack(fill="x", padx=16, pady=12)
+        info = self.lbl(foot, "", 9, muted=True, bg=T["bg"])
+        info.pack(side="left")
+        state = {"words": []}
+
+        def refresh_info():
+            n = sum(1 for w in state["words"] if w["sel"])
+            info.config(text=f"{n} Wort/Wörter zum Zensieren ausgewählt" if state["words"] else "")
+
+        def toggle_word(i):
+            w = state["words"][i]
+            w["sel"] = not w["sel"]
+            (txt.tag_add if w["sel"] else txt.tag_remove)("pick", w["a"], w["b"])
+            refresh_info()
+
+        def show(lines, kind):
+            """lines = [(t0, t1, text, [(text, s, e)] oder None)]"""
+            txt.config(state="normal")
+            txt.delete("1.0", "end")
+            state["words"] = []
+            if not lines:
+                txt.insert("end", "Kein Songtext gefunden.\n\nKlick unten auf „🎤 Text per Spracherkennung“ – dann hört "
+                                  "CleanVC den Song selbst ab (dauert 1–2 Minuten).", "muted")
+            for t0, t1, line, exact in lines:
+                if t0 is not None:
+                    txt.insert("end", f"{fmt(t0):>5}   ", "time")
+                tokens = exact or [(m.group(0), None, None, m.start()) for m in re.finditer(r"\S+", line)]
+                for k, tok in enumerate(tokens):
+                    text = tok[0]
+                    a = txt.index("end-1c")
+                    txt.insert("end", text)
+                    b = txt.index("end-1c")
+                    i = len(state["words"])
+                    if exact:
+                        est, s0, e0 = tok[1], tok[1], tok[2]
+                    else:
+                        est = t0 + (tok[3] / max(1, len(line))) * (t1 - t0) if t0 is not None else None
+                        s0 = e0 = None
+                    bad = bool(BAD_RE.search(text))
+                    state["words"].append(dict(text=text, est=est, l0=t0 if t0 is not None else 0,
+                                               l1=t1 if t1 is not None else 0, s=s0, e=e0, sel=bad, a=a, b=b))
+                    tag = f"w{i}"
+                    txt.tag_add(tag, a, b)
+                    if bad:
+                        txt.tag_add("bad", a, b)
+                        txt.tag_add("pick", a, b)
+                    txt.tag_bind(tag, "<Button-1>", lambda e, i=i: toggle_word(i))
+                    txt.insert("end", " ")
+                txt.insert("end", "\n")
+            txt.tag_raise("pick")
+            txt.config(state="disabled")
+            refresh_info()
+
+        def from_asr(words):
+            lines, cur = [], []
+            for w in words:
+                if cur and (w["s"] - cur[-1]["e"] > 0.8 or len(cur) >= 9):
+                    lines.append(cur)
+                    cur = []
+                cur.append(w)
+            if cur:
+                lines.append(cur)
+            return [(l[0]["s"], l[-1]["e"], " ".join(x["w"] for x in l), [(x["w"], x["s"], x["e"]) for x in l])
+                    for l in lines]
+
+        def load():
+            txt.config(state="normal")
+            txt.delete("1.0", "end")
+            txt.insert("end", "Lade Songtext …", "muted")
+            txt.config(state="disabled")
+
+            def work():
+                d = get_lyrics(path)
+                asr = cached_words(path)
+                if d["synced"]:
+                    sy = d["synced"]
+                    lines = [(t, min(sy[k + 1][0] if k + 1 < len(sy) else t + 4, t + 8), ln, None)
+                             for k, (t, ln) in enumerate(sy) if ln.strip()]
+                    kind = "synced"
+                elif asr:
+                    lines, kind = from_asr(asr), "asr"
+                elif d["plain"]:
+                    lines = [(None, None, ln, None) for ln in d["plain"].splitlines()]
+                    kind = "plain"
+                else:
+                    lines, kind = [], "none"
+                win.after(0, lambda: show(lines, kind) if win.winfo_exists() else None)
+            threading.Thread(target=work, daemon=True).start()
+
+        def run_asr():
+            info.config(text="🎤 Spracherkennung läuft … (1–2 Minuten)")
+
+            def work():
+                try:
+                    words = transcribe_words(path, lambda t: win.after(0, lambda: info.config(text=t) if win.winfo_exists() else None))
+                    win.after(0, lambda: show(from_asr(words), "asr") if win.winfo_exists() else None)
+                except Exception as e:
+                    win.after(0, lambda: messagebox.showerror(APP, str(e), parent=win))
+            threading.Thread(target=work, daemon=True).start()
+
+        def apply():
+            picks = [w for w in state["words"] if w["sel"]]
+            if not picks:
+                messagebox.showinfo(APP, "Wähle mindestens ein Wort aus (anklicken).", parent=win)
+                return
+            mode = self.cen_mode.get()
+            snd = next((x["path"] for x in self.sounds if x["name"] == self.cen_sound.get()), None)
+            if mode == "sound" and not snd:
+                mode = "beep"
+            freq, vol = self.cen_freq.get(), self.cen_vol.get() / 100
+            info.config(text="🧼 Zensiere ausgewählte Wörter …")
+            self.censoring.add(path)
+
+            def work():
+                try:
+                    prog = lambda t: self.hotq.put(("status", "🧼 " + t))
+                    hits = [(max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["text"]) for w in picks if w["s"] is not None]
+                    rest = [(w["text"], w["est"], w["l0"], w["l1"]) for w in picks if w["s"] is None]
+                    missing = []
+                    if rest:
+                        more, missing = locate_words(path, rest, prog)
+                        hits += more
+                    if not hits:
+                        raise RuntimeError("Die gewählten Wörter wurden im Song nicht gefunden.")
+                    hits = sorted(hits)
+                    out = censor_song(path, hits, mode, freq, vol, snd)
+                    self.player.cache.pop(out, None)
+                    self.hotq.put(("censored", (path, out, hits, "manual")))
+                    if missing:
+                        self.hotq.put(("status", "⚠ Nicht gefunden: " + ", ".join(missing[:5])))
+                except Exception as e:
+                    self.hotq.put(("censor_failed", (path, str(e))))
+            threading.Thread(target=work, daemon=True).start()
+            win.destroy()
+
+        def mark(flag):
+            self.checks[path] = dict(flag=flag, manual=True, why="von dir als " + ("nicht " if flag else "") + "jugendfrei markiert")
+            self._save_checks()
+            self._render_songs()
+            win.destroy()
+
+        self.btn(foot, "🧼 Ausgewählte zensieren", apply, accent=True).pack(side="right")
+        self.btn(foot, "🎤 Text per Spracherkennung", run_asr, small=True).pack(side="right", padx=6)
+        mk = tk.Frame(win, bg=T["bg"])
+        mk.pack(fill="x", padx=16, pady=(0, 12))
+        self.lbl(mk, "Filter falsch?", 9, muted=True, bg=T["bg"]).pack(side="left", padx=(0, 8))
+        self.btn(mk, "✓ Ist jugendfrei", lambda: mark(False), small=True).pack(side="left", padx=2)
+        self.btn(mk, "⚠ Ist NICHT jugendfrei", lambda: mark(True), small=True).pack(side="left", padx=2)
+        load()
+
+    # ───────────── Seite: App-Sound ─────────────
+    def _page_app(self, page):
+        T = self.T
+        self.lbl(page, "App-Sound ins Mikro", 22, bold=True).pack(anchor="w")
+        self.lbl(page, "Spiel Musik z. B. in Spotify ab – CleanVC schickt den Ton dieser einen App mit in deinen Voice-Chat. "
+                       "Spiel-Sounds und die Stimmen deiner Freunde gehen NICHT mit raus.", 9, muted=True,
+                 wraplength=760, justify="left").pack(anchor="w", pady=(4, 14))
+        c = self.card(page, "1.  App auswählen")
+        c.pack(fill="x")
+        row = tk.Frame(c, bg=T["panel"])
+        row.pack(fill="x")
+        self.app_combo = ttk.Combobox(row, textvariable=self.app_sel, state="readonly", width=50)
+        self.app_combo.pack(side="left", ipady=3)
+        self.btn(row, "⟳ Aktualisieren", self.refresh_apps, small=True).pack(side="left", padx=8)
+        self.lbl(c, "Die App muss gerade Ton abspielen, damit sie in der Liste erscheint.", 8, muted=True,
+                 bg=T["panel"]).pack(anchor="w", pady=(6, 0))
+        c2 = self.card(page, "2.  Ins Mikro schicken")
+        c2.pack(fill="x", pady=12)
+        r2 = tk.Frame(c2, bg=T["panel"])
+        r2.pack(fill="x")
+        self.app_btn = self.btn(r2, "▶  App-Sound AN", self.toggle_app, accent=True)
+        self.app_btn.pack(side="left")
+        self.app_state = self.lbl(r2, "aus", 9, muted=True, bg=T["panel"])
+        self.app_state.pack(side="left", padx=12)
+        self.slider(c2, "Lautstärke", self.vol_app, lambda v: setattr(self.engine, "app_vol", v / 100)).pack(
+            fill="x", pady=(12, 0))
+        self.lbl(page, "Hinweis: Musik aus Spotify wird nicht auf Jugendfreiheit geprüft. Die App hörst du selbst wie "
+                       "gewohnt über deine Lautsprecher.", 8, muted=True, wraplength=760,
+                 justify="left").pack(anchor="w", pady=6)
+        self._app_ui_state()
+
+    def refresh_apps(self):
+        self.app_state.config(text="suche …")
+
+        def work():
+            apps = list_audio_apps()
+            if not apps:
+                core._pip("pycaw")
+                apps = list_audio_apps()
+            self.hotq.put(("apps", apps))
+        threading.Thread(target=work, daemon=True).start()
+
+    def toggle_app(self):
+        if self.engine.app_on:
+            self.engine.app_on = False
+            self.appcap.stop()
+            self._app_ui_state()
+            return
+        txt = self.app_sel.get()
+        m = re.search(r"\(PID (\d+)\)", txt)
+        if not m:
+            messagebox.showinfo(APP, "Wähle zuerst eine App aus (auf „Aktualisieren“ klicken, während sie Ton abspielt).")
+            return
+        pid = int(m.group(1))
+        self.app_state.config(text="starte …")
+
+        def work():
+            ok = self.appcap.start(pid)
+            if not ok and "fehlt" in self.appcap.error:
+                self.hotq.put(("status", "⚙ Installiere App-Sound-Modul (einmalig) …"))
+                core._pip("proc-tap")
+                import importlib
+                importlib.invalidate_caches()
+                ok = self.appcap.start(pid)
+            self.hotq.put(("app_started", ok))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _app_ui_state(self):
+        T = self.T
+        on = self.engine.app_on
+        self.app_btn.config(text="■  App-Sound AUS schalten" if on else "▶  App-Sound AN")
+        self.app_state.config(text=f"läuft: {self.app_sel.get()}" if on else "aus", fg=GREEN if on else T["muted"])
+
+    # ───────────── Seite: Einstellungen ─────────────
+    def _page_settings(self, page):
+        T = self.T
+        self.lbl(page, "Einstellungen", 22, bold=True).pack(anchor="w", pady=(0, 10))
+        area, box = self.scroll_area(page)
+        area.pack(fill="both", expand=True)
+        cols = tk.Frame(box, bg=T["bg"])
+        cols.pack(fill="x")
+        L = tk.Frame(cols, bg=T["bg"])
+        L.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        R = tk.Frame(cols, bg=T["bg"])
+        R.pack(side="left", fill="both", expand=True, padx=(8, 12))
+        # Geraete
+        c = self.card(L, "🎙  Geräte")
+        c.pack(fill="x", pady=(0, 12))
+        for txt, var, vals in [("Mikrofon", self.mic_var, [l for l, _ in self.ins]),
+                               ("Senden an (CABLE Input)", self.out_var, [l for l, _ in self.outs]),
+                               ("Mithören (Kopfhörer)", self.mon_var, ["(aus)"] + [l for l, _ in self.outs])]:
+            self.lbl(c, txt, 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(4, 2))
+            ttk.Combobox(c, textvariable=var, values=vals, state="readonly").pack(fill="x", ipady=2)
+        r = tk.Frame(c, bg=T["panel"])
+        r.pack(fill="x", pady=(12, 0))
+        self.start_btn = self.btn(r, "■  Verbindung stoppen" if self.engine.running else "▶  Verbindung starten",
+                                  self.toggle_engine, accent=True)
+        self.start_btn.pack(side="left")
+        self.lbl(c, "In Roblox/Discord als Mikrofon „CABLE Output“ wählen.", 8, muted=True,
+                 bg=T["panel"]).pack(anchor="w", pady=(8, 0))
+        self.toggle(c, "Stabiler Modus (gegen Knacksen, Stottern, Aussetzer)", self.stable,
+                    lambda: (setattr(self.engine, "stable", self.stable.get()), self._restart_engine())).pack(anchor="w", pady=(8, 0))
+        # Stimme & Mixer
+        c = self.card(L, "🎚  Mikro & Mixer")
+        c.pack(fill="x", pady=(0, 12))
+        self.slider(c, "Mikro", self.vol_mic, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5)).pack(fill="x", pady=2)
+        self.slider(c, "Mithören", self.vol_mon, lambda v: setattr(self.engine, "mon_vol", v / 100)).pack(fill="x", pady=2)
+        self.slider(c, "Ducking-Pegel", self.vol_duck, lambda v: setattr(self.engine, "duck_level", v / 100)).pack(fill="x", pady=2)
+        for txt, var, attr in [("Mikro an  (F8)", self.mic_on, "mic_on"), ("Musik leiser, wenn ich rede", self.duck, "duck"),
+                               ("Eigene Stimme mithören", self.mon_voice, "mon_voice")]:
+            self.toggle(c, txt, var, lambda a=attr, v=var: setattr(self.engine, a, v.get())).pack(anchor="w", pady=1)
+        self.toggle(c, "Voice-Chat-optimiert (Mono + Bassfilter)", self.vopt,
+                    lambda: setattr(self.player, "voice_opt", self.vopt.get())).pack(anchor="w", pady=1)
+        self.lbl(c, "Stimmeffekt", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(8, 2))
+        cb = ttk.Combobox(c, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly")
+        cb.pack(fill="x")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.fx.set(self.fx_var.get()))
+        # Zensur
+        c = self.card(R, "🧼  Zensur (Schimpfwörter ersetzen)")
+        c.pack(fill="x", pady=(0, 12))
+        self.lbl(c, "Schimpfwörter ersetzen durch:", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(0, 4))
+        self.seg(c, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack(anchor="w")
+        hb = tk.Frame(c, bg=T["panel"])
+        hb.pack(fill="x", pady=(10, 0))
+        self.toggle(hb, "🧼 Automatisch zensieren (Songs mit Schimpfwörtern sofort zensieren)", self.auto_censor,
+                    self._auto_changed).pack(anchor="w")
+        self.toggle(hb, "🎧 Piepton selbst hören", self.hear_beep,
+                    lambda: setattr(self.engine, "hear_beep", self.hear_beep.get())).pack(anchor="w")
+        self.lbl(hb, "Aus = du hörst auf deinen Kopfhörern das Original, deine Freunde trotzdem den Piepton.",
+                 8, muted=True, bg=T["panel"], wraplength=380, justify="left").pack(anchor="w", padx=(22, 0))
+        self.slider(c, "Piepton-Höhe", self.cen_freq, lambda v: None, maxv=2000, unit=" Hz", minv=300).pack(fill="x", pady=(10, 2))
+        self.slider(c, "Piepton-Lautst.", self.cen_vol, lambda v: None).pack(fill="x", pady=2)
+        r = tk.Frame(c, bg=T["panel"])
+        r.pack(fill="x", pady=(6, 0))
+        self.lbl(r, "Piepton testen:", 8, muted=True, bg=T["panel"]).pack(side="left", padx=(0, 6))
+        self.btn(r, "🎧 Nur ich", lambda: self._test_beep(False), small=True).pack(side="left", padx=(0, 4))
+        self.btn(r, "📢 Alle hören (Discord/Roblox)", lambda: self._test_beep(True), small=True).pack(side="left")
+        self.lbl(c, "Eigener Sound (aus dem Soundboard):", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(10, 2))
+        ttk.Combobox(c, textvariable=self.cen_sound, values=[s["name"] for s in self.sounds],
+                     state="readonly").pack(fill="x")
+        self.lbl(c, "Song in der Musik-Liste auswählen → „🧼 Zensieren“. Es entsteht eine zensierte Kopie. "
+                    "Die Erkennung ist gut, aber nicht perfekt – im Zweifel kurz reinhören.", 8, muted=True,
+                 bg=T["panel"], wraplength=380, justify="left").pack(anchor="w", pady=(10, 0))
+        # Updates
+        c = self.card(R, "🔄  Updates")
+        c.pack(fill="x", pady=(0, 12))
+        self.lbl(c, f"Installiert: Version {VERSION}", 9, bg=T["panel"]).pack(anchor="w")
+        self.lbl(c, "CleanVC sucht beim Start automatisch nach Updates und installiert sie.", 8, muted=True,
+                 bg=T["panel"]).pack(anchor="w", pady=(2, 8))
+        self.btn(c, "Jetzt nach Updates suchen", lambda: self.check_updates(silent=False), small=True).pack(anchor="w")
+        # Design
+        c = self.card(R, "🎨  Design")
+        c.pack(fill="x", pady=(0, 12))
+        self.seg(c, self.theme_name, [(n, n) for n in THEMES], cmd=self._rebuild).pack(anchor="w")
+        r = tk.Frame(c, bg=T["panel"])
+        r.pack(fill="x", pady=(10, 0))
+        sw = tk.Frame(r, bg=T["acc"], width=26, height=26)
+        sw.pack(side="left")
+        self.btn(r, "Eigene Akzentfarbe …", self._pick_accent, small=True).pack(side="left", padx=8)
+        self.btn(r, "Zurücksetzen", lambda: (setattr(self, "accent", ""), self._rebuild()), small=True).pack(side="left")
+
+    def _rebuild(self):
+        self._build_ui()
+        self.show("settings")
+
+    def _pick_accent(self):
+        col = colorchooser.askcolor(color=self.T["acc"], title="Akzentfarbe wählen", parent=self)[1]
+        if col:
+            self.accent = col
+            self._rebuild()
+
+    def _test_beep(self, everyone=False):
+        b = make_beep(int(0.6 * SR), self.cen_freq.get(), self.cen_vol.get() / 100)
+        n = int(0.01 * SR)
+        b[:n] *= np.linspace(0, 1, n)
+        b[-n:] *= np.linspace(1, 0, n)
+        seg = np.column_stack([b, b]).astype(np.float32)
+        target = self.engine.sfx if everyone else self.engine.preview   # sfx = geht ins Kabel UND auf deine Kopfhoerer
+        if everyone:
+            seg = seg / max(1e-6, self.engine.sfx.volume)  # Soundboard-Lautstaerke nicht doppelt anwenden
+        with target.lock:
+            target.active.append(["beep-test", seg, 0, False])
+        if not self.engine.running:
+            self.status_txt.set("Zum Testen muss die Verbindung laufen (Einstellungen → Verbindung starten).")
+        else:
+            self.status_txt.set("📢 Piepton geht gerade an Discord/Roblox" if everyone else "🎧 Piepton nur auf deinen Kopfhörern")
+
+    # ═════════════════════════════ Ziel Roblox / Discord ═════════════════════════════
+    def _collect_profile(self):
+        return dict(music=self.vol_music.get(), boost=self.boost.get(), vopt=self.vopt.get(), lock=self.lock.get(),
+                    duck=self.duck.get(), mic_vol=self.vol_mic.get(), mic_on=self.mic_on.get())
+
+    def _apply_profile(self, name):
+        pr = dict(self.PROFILE_DEFAULTS[name])
+        pr.update(self.profiles.get(name, {}))
+        self.vol_music.set(pr["music"])
+        self.player.volume = pr["music"] / 100
+        self.music_vol_lbl.config(text=f"{int(pr['music'])}%")
+        self.boost.set(int(pr["boost"]))
+        self.engine.boost = int(pr["boost"])
+        self.vopt.set(pr["vopt"])
+        self.player.voice_opt = pr["vopt"]
+        self.lock.set(pr["lock"])
+        self.duck.set(pr["duck"])
+        self.engine.duck = pr["duck"]
+        self.vol_mic.set(pr["mic_vol"])
+        self.engine.mic_gain = pr["mic_vol"] / 100 * 1.5
+        self.mic_on.set(pr["mic_on"])
+        self.engine.mic_on = pr["mic_on"]
+        self._cur_target = name
+        self.target_hint.config(text="Roblox: Mikro „CABLE Output“ · Mono & Sperre an" if name == "roblox" else
+                                "Discord: Mikro „CABLE Output“, Profil „Studio“ · voller Klang")
+        self._lock_changed()
+
+    def _switch_target(self):
+        old = getattr(self, "_cur_target", None)
+        if old:
+            self.profiles[old] = self._collect_profile()
+        self._apply_profile(self.target.get())
+
+    # ═════════════════════════════ Verbindung ═════════════════════════════
+    def _dev_index(self, label, pool):
+        for l, i in pool:
+            if l == label:
+                return i
+        return None
+
+    def _autostart(self):
+        if sd and not self.engine.running and self._dev_index(self.out_var.get(), self.outs) is not None:
+            self.toggle_engine(quiet=True)
+
+    def toggle_engine(self, quiet=False):
+        if self.engine.running:
+            self.engine.stop()
+        else:
+            out = self._dev_index(self.out_var.get(), self.outs)
+            if out is None:
+                if not quiet:
+                    messagebox.showwarning(APP, "Bitte unter Einstellungen ein Ausgabegerät wählen („CABLE Input“).")
+                return
+            mon = self._dev_index(self.mon_var.get(), self.outs)
+            try:
+                self.engine.start(self._dev_index(self.mic_var.get(), self.ins), out, None if mon == out else mon)
+            except Exception as e:
+                if not quiet:
+                    messagebox.showerror(APP, f"Audio konnte nicht gestartet werden:\n{e}\n\nTipp: dasselbe Gerät mit [MME] wählen.")
+                return
+        if hasattr(self, "start_btn"):
+            self.start_btn.config(text="■  Verbindung stoppen" if self.engine.running else "▶  Verbindung starten")
+
+    # ═════════════════════════════ Playlist ═════════════════════════════
+    def add_files(self):
+        files = filedialog.askopenfilenames(title="Musik wählen", filetypes=[("Audio", " ".join("*" + e for e in AUDIO_EXT))])
+        self._add(files)
+
+    def add_folder(self):
+        d = filedialog.askdirectory(title="Musikordner wählen")
+        if d:
+            found = []
+            for r, _, names in os.walk(d):
+                found += [os.path.join(r, n) for n in sorted(names) if n.lower().endswith(AUDIO_EXT)]
+            self._add(found)
+
+    def _add(self, paths, at=None):
+        for p in paths:
+            if p in self.playlist:
+                continue
+            if at is None:
+                self.playlist.append(p)
+            else:
+                self.playlist.insert(at, p)
+                if self.current >= at:
+                    self.current += 1
+                at += 1
+            self._queue_check(p)
+            self.coverq.put(p)
+        self._render_songs()
+
+    def remove_sel(self):
+        i = self.sel
+        if 0 <= i < len(self.playlist):
+            del self.playlist[i]
+            if i == self.current:
+                self.current = -1
+            elif i < self.current:
+                self.current -= 1
+            self.sel = -1
+            self._render_songs()
+
+    def play_index(self, i, ask=True):
+        if not (0 <= i < len(self.playlist)):
+            return
+        path = self.playlist[i]
+        why = (self.checks.get(path) or {}).get("why", "")
+        if self.lock.get() and self._is_explicit(i):
+            alt = next((k for k, p in enumerate(self.playlist) if (self.checks.get(p) or {}).get("source") == path), None)
+            if alt is not None:
+                return self.play_index(alt, ask)   # automatisch die zensierte Version
+            self.status_txt.set("🔒 Gesperrt: " + why + (" – wird gerade zensiert …" if path in self.censoring else " – tipp: „🧼 Zensieren“"))
+            return
+        if ask and self._is_explicit(i):
+            if not messagebox.askyesno(APP, f"⚠ Dieser Song ist nicht jugendfrei.\n{why}\n\nTrotzdem abspielen?"):
+                return
+        old = self.current
+        self.current = i
+        st, en = self.trims.get(path, (0, 0))
+        nxt = self._peek_next(i)
+        src = (self.checks.get(path) or {}).get("source")
+
+        def work():
+            try:
+                if self.player.load(path, st, en, alt_path=src):
+                    self.hotq.put(("loaded", path))
+                if nxt:
+                    self.player.preload(nxt)
+            except Exception as e:
+                self.hotq.put(("error", f"{os.path.basename(path)}:\n{e}"))
+        threading.Thread(target=work, daemon=True).start()
+        self._update_playerbar_info()
+        for k in {old, i}:
+            if 0 <= k < len(self.song_rows):
+                self._rerow(k)
+
+    def _rerow(self, k):
+        if not (0 <= k < len(self.song_rows)):
+            return
+        old = self.song_rows[k]
+        new = self._song_row(k, self.playlist[k])
+        new.pack_forget()
+        new.pack(fill="x", after=old)
+        old.destroy()
+        self.song_rows[k] = new
+
+    def _peek_next(self, i):
+        if self.shuffle.get() or not self.playlist:
+            return None
+        for k in list(range(i + 1, len(self.playlist))) + list(range(0, i)):
+            if not (self.lock.get() and self._is_explicit(k)):
+                return self.playlist[k]
+        return None
+
+    def play_pause(self):
+        if self.player.data is None:
+            self.play_index(self.sel if self.sel >= 0 else 0)
+            return
+        self.player.playing = not self.player.playing
+
+    def next_track(self, auto):
+        cands = [k for k in range(len(self.playlist)) if not (self.lock.get() and self._is_explicit(k))]
+        if not cands:
+            return
+        if self.shuffle.get() and len(cands) > 1:
+            i = random.choice([k for k in cands if k != self.current])
+        else:
+            after = [k for k in cands if k > self.current]
+            if after:
+                i = after[0]
+            elif auto and not self.loop.get():
+                return
+            else:
+                i = cands[0]
+        self.play_index(i, ask=not auto)
+
+    def prev_track(self):
+        if self.player.length and self.player.pos > SR * 3:
+            self.player.seek(0)
+        elif self.playlist:
+            self.play_index((self.current - 1) % len(self.playlist))
+
+    def _seek_click(self, e):
+        w = max(1, self.prog.winfo_width())
+        self.player.seek(e.x / w)
+
+    # ═════════════════════════════ YouTube ═════════════════════════════
+    def yt_download(self, target):
+        var = self.yt_var if target == "playlist" else self.yt_sb_var
+        q = self._entry_text(var)
+        if not q:
+            try:
+                q = self.clipboard_get().strip()
+            except Exception:
+                q = ""
+        if not q:
+            messagebox.showinfo(APP, "Bitte einen YouTube-Link oder Namen eingeben.")
+            return
+        var.set("")
+        self.status_txt.set("⬇ Starte Download …")
+        self._yt_jobs([(q, target)])
+
+    def _yt_jobs(self, jobs):
+        def work():
+            ok = 0
+            for n, (q, target) in enumerate(jobs, 1):
+                pre = f"[{n}/{len(jobs)}] " if len(jobs) > 1 else ""
+                try:
+                    path, title = yt_to_mp3(q, lambda t: self.hotq.put(("status", pre + t)))
+                    self.hotq.put(("yt_done", (path, title, target)))
+                    ok += 1
+                except Exception as e:
+                    self.hotq.put(("status", pre + f"✖ {q}: {str(e)[:90]}"))
+            if len(jobs) > 1:
+                self.hotq.put(("status", f"✔ Fertig: {ok} von {len(jobs)} geladen"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def batch_dialog(self):
+        T = self.T
+        lst = os.path.join(BASE_DIR, "download_liste.txt")
+        win = tk.Toplevel(self, bg=T["bg"])
+        win.title("Mehrere laden")
+        win.geometry("620x560")
+        self.lbl(win, "Eine Zeile = ein Song oder Sound (Name oder Link). „sound:“ vorne = ins Soundboard. "
+                      "Zeilen mit # werden übersprungen.", 9, muted=True, wraplength=580, justify="left",
+                 bg=T["bg"]).pack(anchor="w", padx=14, pady=10)
+        txt = tk.Text(win, bg=T["panel"], fg=T["fg"], insertbackground=T["fg"], relief="flat", font=("Consolas", 10))
+        txt.pack(fill="both", expand=True, padx=14)
+        try:
+            with open(lst, encoding="utf-8") as f:
+                txt.insert("1.0", f.read())
+        except Exception:
+            pass
+
+        def start():
+            content = txt.get("1.0", "end")
+            try:
+                with open(lst, "w", encoding="utf-8") as f:
+                    f.write(content)
+            except Exception:
+                pass
+            jobs = []
+            for line in content.splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    if line.lower().startswith("sound:"):
+                        jobs.append((line[6:].strip(), "sound"))
+                    else:
+                        jobs.append((line, "playlist"))
+            win.destroy()
+            if jobs:
+                self._yt_jobs(jobs)
+        self.btn(win, "⬇  Alle laden", start, accent=True).pack(pady=12)
+
+    # ═════════════════════════════ Soundboard-Verwaltung ═════════════════════════════
+    def _store_sound(self, src, name):
+        os.makedirs(SOUND_DIR, exist_ok=True)
+        ext = os.path.splitext(src)[1] or ".ogg"
+        safe = re.sub(r"[^\w\- ]", "", name).strip() or "Sound"
+        dst = os.path.join(SOUND_DIR, safe + ext)
+        k = 2
+        while os.path.exists(dst):
+            dst = os.path.join(SOUND_DIR, f"{safe} {k}{ext}")
+            k += 1
+        shutil.copy2(src, dst)
+        self.sounds.append(dict(name=name, path=dst))
+
+    def add_sounds(self):
+        for f in filedialog.askopenfilenames(title="Sounds wählen", filetypes=[("Audio", " ".join("*" + e for e in AUDIO_EXT))]):
+            try:
+                self._store_sound(f, os.path.splitext(os.path.basename(f))[0])
+            except Exception as e:
+                messagebox.showerror(APP, f"{os.path.basename(f)}: {e}")
+        self._render_sounds()
+
+    def import_voicemod(self):
+        if not os.path.isdir(VOICEMOD_CACHE):
+            messagebox.showinfo(APP, "Voicemod-Ordner nicht gefunden.")
+            return
+        known = {os.path.basename(x["path"]) for x in self.sounds}
+        found = 0
+        for n in sorted(os.listdir(VOICEMOD_CACHE)):
+            p = os.path.join(VOICEMOD_CACHE, n)
+            dstname = "vm__" + n + ("" if n.lower().endswith(".ogg") else ".ogg")
+            if n.lower().endswith((".dat", ".json", ".webp")) or dstname in known:
+                continue
+            try:
+                info = sf.info(p)
+            except Exception:
+                continue
+            if 0.5 <= info.duration <= 60:
+                os.makedirs(SOUND_DIR, exist_ok=True)
+                dst = os.path.join(SOUND_DIR, dstname)
+                shutil.copy2(p, dst)
+                found += 1
+                self.sounds.append(dict(name=f"Voicemod {found} ({info.duration:.0f}s)", path=dst))
+        self._render_sounds()
+        messagebox.showinfo(APP, f"{found} Voicemod-Sounds importiert. Store- und hochgeladene Sounds speichert Voicemod "
+                                 "verschlüsselt – die lassen sich nicht übernehmen (lade sie stattdessen von YouTube).")
+
+    def rename_sound(self, i):
+        new = simpledialog.askstring(APP, "Neuer Name:", initialvalue=self.sounds[i]["name"], parent=self)
+        if new:
+            self.sounds[i]["name"] = new.strip()
+            self._render_sounds()
+
+    def remove_sound(self, i):
+        del self.sounds[i]
+        self._render_sounds()
+
+    # ═════════════════════════════ Schneiden ═════════════════════════════
+    def cut_sound(self, i):
+        snd = self.sounds[i]
+
+        def save(a, b):
+            snd["start"], snd["end"] = a, b
+            self._render_sounds()
+        self._cut_dialog(snd["path"], snd["name"], snd.get("start", 0), snd.get("end"), save)
+
+    def cut_song(self):
+        if not (0 <= self.sel < len(self.playlist)):
+            messagebox.showinfo(APP, "Wähle zuerst einen Song aus (anklicken).")
+            return
+        path = self.playlist[self.sel]
+        st, en = self.trims.get(path, (0, 0))
+
+        def save(a, b):
+            if a <= 0.05 and b is None:
+                self.trims.pop(path, None)
+            else:
+                self.trims[path] = (a, b or 0)
+            self._rerow(self.sel)
+        self._cut_dialog(path, os.path.splitext(os.path.basename(path))[0], st, en or None, save)
+
+    def _cut_dialog(self, path, name, start, end, on_save):
+        T = self.T
+        try:
+            data, sr = sf.read(path, dtype="float32", always_2d=True)
+        except Exception as e:
+            messagebox.showerror(APP, str(e))
+            return
+        dur = len(data) / sr
+        mono = np.abs(data).max(axis=1)
+        W, H = 760, 170
+        peaks = np.array([c.max() if len(c) else 0 for c in np.array_split(mono, W)])
+        peaks = peaks / (peaks.max() + 1e-9)
+        st = {"a": float(start or 0), "b": float(end) if end else dur, "drag": None}
+        win = tk.Toplevel(self, bg=T["bg"])
+        win.title("✂ Schneiden – " + name[:60])
+        win.resizable(False, False)
+        self.lbl(win, "✂  " + name[:70], 12, bold=True, bg=T["bg"]).pack(anchor="w", padx=16, pady=(14, 2))
+        self.lbl(win, "Grün = Start, Rot = Ende – mit der Maus ziehen. „Vorhören“ hörst nur du.", 9, muted=True,
+                 bg=T["bg"]).pack(anchor="w", padx=16)
+        cv = tk.Canvas(win, width=W, height=H, bg=T["panel"], highlightthickness=0, cursor="sb_h_double_arrow")
+        cv.pack(padx=16, pady=10)
+        for x, pk in enumerate(peaks):
+            h = max(1, pk * (H / 2 - 8))
+            cv.create_line(x, H / 2 - h, x, H / 2 + h, fill=T["muted"])
+        info = self.lbl(win, "", 10, bold=True, bg=T["bg"], anchor="center")
+        info.pack()
+
+        def t2x(t):
+            return t / dur * W
+
+        def x2t(x):
+            return max(0.0, min(dur, x / W * dur))
+
+        def redraw():
+            cv.delete("sel")
+            xa, xb = t2x(st["a"]), t2x(st["b"])
+            cv.create_rectangle(0, 0, xa, H, fill="#000000", stipple="gray50", width=0, tags="sel")
+            cv.create_rectangle(xb, 0, W, H, fill="#000000", stipple="gray50", width=0, tags="sel")
+            cv.create_line(xa, 0, xa, H, fill=GREEN, width=3, tags="sel")
+            cv.create_line(xb, 0, xb, H, fill=RED, width=3, tags="sel")
+            info.config(text=f"Start {st['a']:.2f}s   ·   Ende {st['b']:.2f}s   ·   Länge {st['b'] - st['a']:.2f}s")
+
+        def press(e):
+            t = x2t(e.x)
+            st["drag"] = "a" if abs(t - st["a"]) <= abs(t - st["b"]) else "b"
+            move(e)
+
+        def move(e):
+            if st["drag"]:
+                t = x2t(e.x)
+                if st["drag"] == "a":
+                    st["a"] = min(t, st["b"] - 0.05)
+                else:
+                    st["b"] = max(t, st["a"] + 0.05)
+                redraw()
+        cv.bind("<ButtonPress-1>", press)
+        cv.bind("<B1-Motion>", move)
+        cv.bind("<ButtonRelease-1>", lambda e: st.update(drag=None))
+        fine = tk.Frame(win, bg=T["bg"])
+        fine.pack(pady=8)
+
+        def nudge(k, d):
+            if k == "a":
+                st["a"] = max(0.0, min(st["a"] + d, st["b"] - 0.05))
+            else:
+                st["b"] = min(dur, max(st["b"] + d, st["a"] + 0.05))
+            redraw()
+        for k, label in (("a", "Start"), ("b", "Ende")):
+            self.lbl(fine, label + ":", 9, muted=True, bg=T["bg"]).pack(side="left", padx=(12, 4))
+            for d in (-1, -0.1, 0.1, 1):
+                self.btn(fine, f"{d:+g}s", lambda k=k, d=d: nudge(k, d), small=True).pack(side="left", padx=1)
+        bt = tk.Frame(win, bg=T["bg"])
+        bt.pack(pady=(4, 14))
+
+        def preview():
+            self.engine.preview.stop()
+            self.engine.preview.play(path, st["a"], st["b"])
+
+        def save():
+            self.engine.preview.stop()
+            on_save(round(st["a"], 2), None if st["b"] >= dur - 0.05 else round(st["b"], 2))
+            win.destroy()
+        self.btn(bt, "▶ Vorhören", preview).pack(side="left", padx=3)
+        self.btn(bt, "■ Stopp", self.engine.preview.stop).pack(side="left", padx=3)
+        self.btn(bt, "Zurücksetzen", lambda: (st.update(a=0.0, b=dur), redraw())).pack(side="left", padx=3)
+        self.btn(bt, "✔ Speichern", save, accent=True).pack(side="left", padx=3)
+        win.protocol("WM_DELETE_WINDOW", lambda: (self.engine.preview.stop(), win.destroy()))
+        redraw()
+
+    # ═════════════════════════════ Jugendschutz & Zensur ═════════════════════════════
+    def _check_worker(self):
+        while True:
+            path = self.checkq.get()
+            try:
+                res = check_song(path)
+            except Exception as e:
+                res = dict(flag=None, why=f"Prüfung fehlgeschlagen: {e}")
+            self.hotq.put(("checked", (path, res)))
+
+    def _cover_worker(self):
+        while True:
+            path = self.coverq.get()
+            try:
+                if path not in self.durs:
+                    self.durs[path] = sf.info(path).duration
+                find_cover(path)
+            except Exception:
+                pass
+            self.hotq.put(("cover", path))
+
+    def _queue_check(self, path, force=False):
+        if force or path not in self.checks:
+            self.checks[path] = dict(flag="pending", why="wird geprüft …")
+            self.checkq.put(path)
+
+    def _save_checks(self):
+        try:
+            with open(LYR_CACHE, "w", encoding="utf-8") as f:
+                json.dump({k: v for k, v in self.checks.items() if v.get("flag") != "pending"}, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def _is_explicit(self, i):
+        return (self.checks.get(self.playlist[i]) or {}).get("flag") is True
+
+    def toggle_flag(self):
+        if 0 <= self.sel < len(self.playlist):
+            p = self.playlist[self.sel]
+            now = (self.checks.get(p) or {}).get("flag") is True
+            self.checks[p] = dict(flag=not now, manual=True,
+                                  why="von dir als nicht jugendfrei markiert" if not now else "von dir als jugendfrei markiert")
+            self._save_checks()
+            self._render_songs()
+
+    def recheck_sel(self):
+        if 0 <= self.sel < len(self.playlist):
+            self._queue_check(self.playlist[self.sel], force=True)
+            self._rerow(self.sel)
+
+    def censor_selected(self):
+        if not (0 <= self.sel < len(self.playlist)):
+            messagebox.showinfo(APP, "Wähle zuerst einen Song aus (anklicken).")
+            return
+        if self.cen_mode.get() == "sound" and not any(x["name"] == self.cen_sound.get() for x in self.sounds):
+            messagebox.showinfo(APP, "Wähle unter Einstellungen → Zensur einen eigenen Sound (oder nimm den Piepton).")
+            return
+        path = self.playlist[self.sel]
+        src = (self.checks.get(path) or {}).get("source")
+        if src and os.path.exists(src):
+            path = src   # zensierte Version ausgewaehlt -> Original neu zensieren
+        self._queue_censor(path)
+
+    def _queue_censor(self, path):
+        if path in self.censoring:
+            return
+        self.censoring.add(path)
+        snd_path = next((x["path"] for x in self.sounds if x["name"] == self.cen_sound.get()), None)
+        mode = self.cen_mode.get()
+        if mode == "sound" and not snd_path:
+            mode = "beep"
+        self.censorq.put((path, mode, self.cen_freq.get(), self.cen_vol.get() / 100, snd_path))
+        self.status_txt.set(f"🧼 Zensur eingeplant: {os.path.splitext(os.path.basename(path))[0][:40]}")
+        for k, p in enumerate(self.playlist):
+            if p == path:
+                self._rerow(k)
+
+    def _beep_changed(self, *a):
+        if getattr(self, "_rr_job", None):
+            self.after_cancel(self._rr_job)
+        self._rr_job = self.after(1500, self._rerender_censored)   # warten, bis du fertig geschoben hast
+
+    def _rerender_censored(self):
+        self._rr_job = None
+        jobs = [(p, c["source"], c["hits"]) for p, c in self.checks.items()
+                if c.get("censored") and c.get("hits") and os.path.exists(c.get("source", "")) and p in self.playlist]
+        if not jobs:
+            return
+        mode = self.cen_mode.get()
+        snd = next((x["path"] for x in self.sounds if x["name"] == self.cen_sound.get()), None)
+        if mode == "sound" and not snd:
+            return
+        freq, vol = self.cen_freq.get(), self.cen_vol.get() / 100
+        self.status_txt.set(f"🧼 Aktualisiere Piepton in {len(jobs)} zensierten Song(s) …")
+
+        def work():
+            for out, src, hits in jobs:
+                try:
+                    censor_song(src, [tuple(h) for h in hits], mode, freq, vol, snd)
+                    self.player.cache.pop(out, None)
+                    self.hotq.put(("rerendered", out))
+                except Exception as e:
+                    self.hotq.put(("status", f"✖ {os.path.basename(out)}: {e}"))
+            self.hotq.put(("status", f"✔ Piepton in {len(jobs)} zensierten Song(s) aktualisiert"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _censor_worker(self):
+        while True:
+            path, mode, freq, vol, snd_path = self.censorq.get()
+            name = os.path.splitext(os.path.basename(path))[0]
+            try:
+                prog = lambda t: self.hotq.put(("status", f"🧼 {name[:30]}: " + t))
+                lyr = _fetch_lyrics(_clean_title(name), sf.info(path).duration) or ""
+                hits = find_bad_words(path, prog, lyr)
+                if not hits:
+                    self.hotq.put(("censor_none", path))
+                    continue
+                prog(f"ersetze {len(hits)} Wörter …")
+                out = censor_song(path, hits, mode, freq, vol, snd_path)
+                self.hotq.put(("censored", (path, out, hits, 0)))
+            except Exception as e:
+                self.hotq.put(("censor_failed", (path, str(e))))
+
+    # ═════════════════════════════ Auto-Update ═════════════════════════════
+    def check_updates(self, silent=True):
+        if not silent:
+            self.status_txt.set("🔄 Suche nach Updates …")
+
+        def work():
+            info = check_update()
+            self.hotq.put(("update_found" if info else ("update_none" if not silent else "noop"), info))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _do_update(self, info):
+        self.status_txt.set(f"⬇ Installiere Update {info['version']} …")
+
+        def work():
+            try:
+                install_update(info, lambda t: self.hotq.put(("status", t)))
+                self.hotq.put(("update_done", info))
+            except Exception as e:
+                self.hotq.put(("error", f"Update fehlgeschlagen (deine Version bleibt unverändert):\n{e}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _restart_app(self):
+        self._save()
+        try:
+            self.appcap.stop()
+            self.engine.stop()
+        except Exception:
+            pass
+        import subprocess
+        subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "cleanvc.py")], cwd=BASE_DIR)
+        self.destroy()
+
+    # ═════════════════════════════ Hotkeys & Update-Schleife ═════════════════════════════
+    def _hotkeys(self):
+        if not keyboard:
+            return
+        try:
+            for key, cmd in [("f8", "mic"), ("f9", "play"), ("f10", "next"), ("f7", "prev")]:
+                keyboard.add_hotkey(key, lambda c=cmd: self.hotq.put((c, None)), suppress=True)
+        except Exception:
+            pass
+
+    def _poll(self):
+        T = self.T
+        while not self.hotq.empty():
+            cmd, arg = self.hotq.get()
+            try:
+                self._handle(cmd, arg)
+            except Exception:
+                traceback.print_exc()
+        if self.player.ended:
+            self.player.ended = False
+            self.next_track(True)
+        n = self.player.length
+        pos = self.player.pos
+        try:
+            w = self.prog.winfo_width()
+            self.prog.delete("all")
+            self.prog.create_line(4, 7, w - 4, 7, fill=T["card"], width=4, capstyle="round")
+            if n:
+                x = 4 + (w - 8) * min(1, pos / n)
+                self.prog.create_line(4, 7, x, 7, fill=T["acc"], width=4, capstyle="round")
+                self.prog.create_oval(x - 5, 2, x + 5, 12, fill=T["fg"], outline="")
+            self.t_now.config(text=fmt(pos / SR))
+            self.t_len.config(text=fmt(n / SR))
+            if self.player.playing != getattr(self, "_play_state", None):
+                self._draw_play()
+            run = self.engine.running
+            self.conn_lbl.config(text="● Verbindung läuft" if run else "● Verbindung aus", fg=GREEN if run else RED)
+            self.meter.delete("all")
+            p = min(1.0, self.engine.peak) if run else 0
+            mw = self.meter.winfo_width()
+            self.meter.create_rectangle(0, 0, int(mw * p), 6, fill=GREEN if p < 0.7 else (ORANGE if p < 0.9 else RED), width=0)
+            if self.page == "sounds":
+                self._refresh_tiles()
+            if self.page == "mic" and hasattr(self, "mic_meter"):
+                mm = self.mic_meter
+                mm.delete("all")
+                lv = min(1.0, self.engine.mic_proc.level * 1.5) if run else 0
+                w = mm.winfo_width()
+                mm.create_rectangle(0, 0, int(w * lv), 16, fill=GREEN if lv < 0.6 else (ORANGE if lv < 0.85 else RED), width=0)
+                for f in (0.6, 0.85):
+                    mm.create_line(int(w * f), 0, int(w * f), 16, fill=T["panel"])
+        except tk.TclError:
+            pass
+        self.after(60, self._poll)
+
+    def _handle(self, cmd, arg):
+        if cmd == "mic":
+            self.mic_on.set(not self.mic_on.get())
+            self.engine.mic_on = self.mic_on.get()
+        elif cmd == "play":
+            self.play_pause()
+        elif cmd == "next":
+            self.next_track(False)
+        elif cmd == "prev":
+            self.prev_track()
+        elif cmd == "status":
+            self.status_txt.set(arg)
+        elif cmd == "loaded":
+            self.status_txt.set("")
+        elif cmd == "error":
+            self.status_txt.set("✖ Fehler")
+            messagebox.showerror(APP, arg[:800])
+        elif cmd == "yt_done":
+            path, title, target = arg
+            if target == "sound":
+                self.sounds.append(dict(name=title[:60], path=path))
+                self._render_sounds()
+                self.status_txt.set("✔ Im Soundboard: " + title)
+            else:
+                self._add([path])
+                self.status_txt.set("✔ Geladen: " + title)
+        elif cmd == "checked":
+            path, res = arg
+            old = self.checks.get(path) or {}
+            if not old.get("manual") and not old.get("censored"):
+                self.checks[path] = res
+                self._save_checks()
+            for k, p in enumerate(self.playlist):
+                if p == path:
+                    self._rerow(k)
+                    if self.lock.get() and res.get("flag") is True and k == self.current and self.player.playing:
+                        self.player.playing = False
+                        self.status_txt.set("🔒 Gestoppt – nicht jugendfrei: " + res.get("why", ""))
+            n = sum(1 for k in range(len(self.playlist)) if self._is_explicit(k))
+            self.count_lbl.config(text=f"{len(self.playlist)} Songs" + (f" · {n} nicht jugendfrei" if n else ""))
+            self._maybe_auto_censor(path)
+        elif cmd == "cover":
+            self.imgs = {k: v for k, v in self.imgs.items() if k[0] != arg}
+            for k, p in enumerate(self.playlist):
+                if p == arg:
+                    self._rerow(k)
+                    if k == self.current:
+                        self._update_playerbar_info()
+        elif cmd == "update_found":
+            notes = arg.get("notes", "")
+            if messagebox.askyesno(APP, f"🔄 Neue Version {arg['version']} verfügbar (du hast {VERSION}).\n\n"
+                                        f"{notes}\n\nJetzt aktualisieren? (dauert nur ein paar Sekunden)"):
+                self._do_update(arg)
+        elif cmd == "update_none":
+            self.status_txt.set(f"✔ Du hast die neueste Version ({VERSION})")
+        elif cmd == "update_done":
+            messagebox.showinfo(APP, f"✔ Update auf Version {arg['version']} installiert. CleanVC startet jetzt neu.")
+            self._restart_app()
+        elif cmd == "noop":
+            pass
+        elif cmd == "rerendered":
+            if 0 <= self.current < len(self.playlist) and self.playlist[self.current] == arg and self.player.playing:
+                frac = self.player.pos / max(1, self.player.length)     # laufenden Song an gleicher Stelle neu laden
+                src = (self.checks.get(arg) or {}).get("source")
+
+                def reload(p=arg, f=frac, s=src):
+                    if self.player.load(p, alt_path=s):
+                        self.player.seek(f)
+                threading.Thread(target=reload, daemon=True).start()
+        elif cmd == "censor_failed":
+            src, err = arg
+            self.censoring.discard(src)
+            self.status_txt.set("✖ Zensieren fehlgeschlagen")
+            messagebox.showerror(APP, "Zensieren fehlgeschlagen:\n" + err[:500])
+            for k, p in enumerate(self.playlist):
+                if p == src:
+                    self._rerow(k)
+        elif cmd == "censored":
+            src, out, hits, idx = arg
+            n = len(hits)
+            self.censoring.discard(src)
+            self.checks[out] = dict(flag=False, censored=True, source=src, hits=[list(h) for h in hits],
+                                    why=(f"von dir zensiert: {n} Wörter ersetzt" if idx == "manual" else
+                                         f"zensiert: {n} Wörter ersetzt (Erkennung nicht 100 % garantiert)"))
+            self.player.cache.pop(out, None)
+            self._save_checks()
+            try:
+                shutil.copy2(core._cover_file(src), core._cover_file(out))
+            except Exception:
+                pass
+            pos = self.playlist.index(src) + 1 if src in self.playlist else None
+            self._add([out], at=pos)
+            self.status_txt.set(f"🧼 Fertig: {n} Wörter ersetzt – die zensierte Version steht direkt unter dem Original")
+        elif cmd == "censor_none":
+            self.censoring.discard(arg)
+            for k, p in enumerate(self.playlist):
+                if p == arg:
+                    self._rerow(k)
+            self.status_txt.set("🧼 Keine Schimpfwörter gefunden.")
+            messagebox.showinfo(APP, "Die Spracherkennung hat keine Wörter aus der Liste gefunden. Wenn der Song trotzdem "
+                                     "welche hat, kannst du ihn mit „Jugendfrei ändern“ selbst sperren.")
+        elif cmd == "apps":
+            vals = [f"{n} (PID {p})" for p, n in arg]
+            self.app_combo.config(values=vals)
+            if vals and not self.app_sel.get():
+                pick = next((v for v in vals if "spotify" in v.lower()), vals[0])
+                self.app_sel.set(pick)
+            self.app_state.config(text=f"{len(vals)} App(s) gefunden" if vals else
+                                  "keine App gefunden – spielt gerade etwas Ton ab?")
+        elif cmd == "app_started":
+            if arg:
+                self.engine.app_on = True
+            else:
+                messagebox.showerror(APP, "App-Sound konnte nicht gestartet werden:\n" + (self.appcap.error or "unbekannt"))
+            self._app_ui_state()
+
+    def _close(self):
+        self._save()
+        try:
+            self.appcap.stop()
+            self.engine.stop()
+        except Exception:
+            pass
+        self.destroy()
+
+
+if __name__ == "__main__":
+    try:
+        App().mainloop()
+    except Exception:
+        with open(os.path.join(BASE_DIR, "crash_log.txt"), "w", encoding="utf-8") as f:
+            traceback.print_exc(file=f)
+        raise

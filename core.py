@@ -1,0 +1,1316 @@
+"""
+CleanVC – Audio-Kern (Engine, Musik, Soundboard, App-Sound, Jugendschutz, Zensur, YouTube, Cover)
+
+So funktioniert's:
+  Mikrofon ──► Stimmeffekt ─┐
+                            ├─► Mixer ─► Limiter ─► "CABLE Input"  ──►  Roblox (Mikro = "CABLE Output")
+  Musik ──► Clean-Kette ────┘                    └─► deine Kopfhoerer (Mithoeren)
+
+Benoetigt: VB-Audio Virtual Cable (kostenlos, vb-audio.com/Cable)
+Hotkeys (wenn Paket "keyboard" installiert): F8 Mikro an/aus, F9 Play/Pause, F10 naechster Song
+"""
+import os
+import re
+import sys
+import json
+import shutil
+import urllib.parse
+import urllib.request
+import queue
+import random
+import threading
+
+import numpy as np
+
+import soundfile as sf
+from scipy import signal
+try:
+    import sounddevice as sd
+except Exception:  # z. B. ohne Soundkarte
+    sd = None
+
+try:
+    import keyboard  # optional, fuer globale Hotkeys
+except Exception:
+    keyboard = None
+
+VERSION = "2.4.2"
+UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
+SR = 48000
+BLOCK = 512
+APP = "CleanVC"
+CONFIG = os.path.join(os.path.expanduser("~"), ".cleanvc.json")
+AUDIO_EXT = (".mp3", ".wav", ".flac", ".ogg", ".aiff", ".aif")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SOUND_DIR = os.path.join(BASE_DIR, "sounds")
+LYR_CACHE = os.path.join(os.path.expanduser("~"), ".cleanvc_lyrics.json")
+VOICEMOD_CACHE = os.path.expandvars(r"%LOCALAPPDATA%\VoicemodV3\cache")
+
+try:
+    import mutagen  # optional: liest Interpret/Titel/Explicit-Tag aus Musikdateien
+except Exception:
+    mutagen = None
+
+    def _install_mutagen():
+        # einmalig im Hintergrund nachinstallieren (wirkt ab dem naechsten Start)
+        try:
+            import subprocess
+            exe = sys.executable.replace("pythonw.exe", "python.exe")
+            subprocess.run([exe, "-m", "pip", "install", "mutagen", "--quiet", "--disable-pip-version-check"],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=300)
+        except Exception:
+            pass
+    threading.Thread(target=_install_mutagen, daemon=True).start()
+
+# Woerter, fuer die man im Roblox-Voice-Chat gesperrt werden kann (Schimpfwoerter, Beleidigungen,
+# Sexuelles, Drogen) - Deutsch + Englisch. Wortanfang zaehlt (z. B. "fuck" trifft auch "fucking").
+BAD_WORDS = [
+    r"fuck", r"motherf", r"shit", r"bitch", r"nigg", r"cunt", r"puss(y|ies)", r"dick(s|head)?\b", r"cock(s)?\b",
+    r"whore", r"slut", r"hoes?\b", r"fag", r"retard", r"porn", r"blowjob", r"asshole", r"bastard", r"cocaine",
+    r"sex\b", r"tits?\b", r"titties", r"cum\b", r"horny", r"weed\b", r"blunt\b", r"xanax", r"lean\b",
+    r"fick", r"schei(ß|ss)", r"hurens", r"hure\b", r"nutte", r"fotze", r"wichs", r"schlampe", r"arschloch",
+    r"missgeburt", r"spast", r"schwuchtel", r"behindert", r"kokain", r"titten", r"muschi", r"pimmel", r"schwanz",
+    r"bumsen", r"koks\b", r"kiffen", r"opfer\b",
+]
+YT_DIR = os.path.join(os.path.expanduser("~"), "Music", "CleanVC Downloads")
+_NOWIN = 0x08000000  # CREATE_NO_WINDOW
+
+
+def _pip(*pkgs, upgrade=False):
+    import subprocess
+    exe = sys.executable.replace("pythonw.exe", "python.exe")
+    cmd = [exe, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"] + (["-U"] if upgrade else []) + list(pkgs)
+    try:
+        return subprocess.run(cmd, creationflags=_NOWIN if os.name == "nt" else 0, timeout=900,
+                              capture_output=True).returncode == 0
+    except Exception:
+        return False
+
+
+def _find_js_runtime():
+    """yt-dlp braucht fuer YouTube eine JavaScript-Laufzeit (Deno oder Node)."""
+    import sysconfig
+    dirs = []
+    for scheme in (None, f"{os.name}_user"):
+        try:
+            dirs.append(sysconfig.get_path("scripts", scheme) if scheme else sysconfig.get_path("scripts"))
+        except Exception:
+            pass
+    for name in ("deno", "node"):
+        p = shutil.which(name)
+        if not p:
+            for d in dirs:
+                cand = os.path.join(d or "", name + (".exe" if os.name == "nt" else ""))
+                if os.path.exists(cand):
+                    p = cand
+                    break
+        if p:
+            return name, p
+    return None
+
+
+def yt_to_mp3(url, progress):
+    """Laedt die Tonspur eines YouTube-Videos und speichert sie als MP3. Rueckgabe: (pfad, titel)."""
+    import subprocess
+    import importlib
+    try:
+        import yt_dlp
+        import imageio_ffmpeg
+    except ImportError:
+        progress("⚙ Installiere YouTube-Downloader (einmalig, dauert kurz) …")
+        _pip("yt-dlp[default]", "imageio-ffmpeg")
+        if not _find_js_runtime():
+            _pip("deno")
+        importlib.invalidate_caches()
+        import yt_dlp
+        import imageio_ffmpeg
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    os.makedirs(YT_DIR, exist_ok=True)
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            pct = d.get("downloaded_bytes", 0) / tot * 100 if tot else 0
+            progress(f"⬇ Lade von YouTube … {pct:.0f}%")
+
+    opts = {"format": "bestaudio/best", "outtmpl": os.path.join(YT_DIR, "%(id)s.%(ext)s"), "noplaylist": True,
+            "quiet": True, "no_warnings": True, "progress_hooks": [hook], "noprogress": True}
+    js = _find_js_runtime()
+    if js:
+        opts["js_runtimes"] = {js[0]: {"path": js[1]}}
+    if not re.match(r"https?://", url):
+        url = "ytsearch1:" + url  # Name statt Link -> erstes YouTube-Suchergebnis
+        opts["match_filter"] = lambda info, *a, **k: "zu lang (über 15 Min.)" if (info.get("duration") or 0) > 900 else None
+    last = None
+    for attempt in range(2):
+        try:
+            with yt_dlp.YoutubeDL(opts) as y:
+                info = y.extract_info(url, download=True)
+                if info and info.get("entries") is not None:
+                    ents = [e for e in info["entries"] if e]
+                    if not ents:
+                        raise RuntimeError("Nichts Passendes auf YouTube gefunden.")
+                    info = ents[0]
+                src = y.prepare_filename(info)
+            break
+        except Exception as e:
+            last = e
+            if attempt == 0:
+                progress("⚙ Aktualisiere Downloader und versuche erneut …")
+                _pip("yt-dlp[default]", upgrade=True)
+    else:
+        raise RuntimeError(f"{last}\n\nTipp: CleanVC einmal neu starten (der Downloader wurde aktualisiert).")
+    title = info.get("title") or "YouTube"
+    safe = re.sub(r'[\\/:*?"<>|]+', "", title).strip()[:120] or "YouTube"
+    dst = os.path.join(YT_DIR, safe + ".mp3")
+    k = 2
+    while os.path.exists(dst):
+        dst = os.path.join(YT_DIR, f"{safe} {k}.mp3")
+        k += 1
+    progress("🎵 Wandle in MP3 um …")
+    subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", src, "-vn", "-ar", "48000", "-ac", "2", "-b:a", "192k", dst],
+                   creationflags=_NOWIN if os.name == "nt" else 0, capture_output=True, check=True)
+    try:
+        os.remove(src)
+    except Exception:
+        pass
+    if info.get("thumbnail"):
+        save_cover_from_url(dst, info["thumbnail"])  # YouTube-Vorschaubild als Cover
+    return dst, title
+
+
+BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS) + r")", re.I)
+
+
+def censor(w):
+    return w[0] + "*" * (len(w) - 1) if len(w) > 1 else w
+
+
+def _clean_title(name):
+    name = re.sub(r"\((?:feat|ft|from|official|lyric|audio|video|prod)[^)]*\)", "", name, flags=re.I)
+    name = re.sub(r"\[[^\]]*\]", "", name)
+    name = re.sub(r"\((?:explicit|clean)\)", "", name, flags=re.I)
+    return re.sub(r"\s+", " ", name).strip(" -_")
+
+
+def check_song(path):
+    """Prueft einen Song auf nicht jugendfreien Inhalt. Rueckgabe: dict(flag=True/False/None, why=str)."""
+    base = os.path.splitext(os.path.basename(path))[0]
+    artist = title = ""
+    explicit_tag = False
+    if mutagen is not None:
+        try:
+            mf = mutagen.File(path)
+            if mf is not None and mf.tags is not None:
+                for k in list(mf.tags.keys()):
+                    ku = str(k).upper()
+                    v = mf.tags[k]
+                    txt = str(v.text[0] if hasattr(v, "text") and v.text else v)
+                    if "ADVISORY" in ku and txt.strip() in ("1", "4"):
+                        explicit_tag = True
+                    if ku in ("TPE1", "ARTIST", "\xa9ART") and not artist:
+                        artist = txt
+                    if ku in ("TIT2", "TITLE", "\xa9NAM") and not title:
+                        title = txt
+        except Exception:
+            pass
+    if re.search(r"\bexplicit\b", base + " " + title, re.I) or explicit_tag:
+        return dict(flag=True, why="als „Explicit“ gekennzeichnet")
+    if not title:
+        if " - " in base:
+            artist, title = [x.strip() for x in base.split(" - ", 1)]
+        else:
+            title = base
+    title = _clean_title(title)
+    try:
+        dur = sf.info(path).duration
+    except Exception:
+        dur = 0
+    lyrics = None
+    for q in ([f"{artist} {title}"] if artist else []) + [title, _clean_title(base)]:
+        lyrics = _fetch_lyrics(q, dur)
+        if lyrics is not None:
+            break
+    if lyrics is None:
+        return dict(flag=None, why="Songtext nicht gefunden – bitte selbst prüfen")
+    hits = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics)})
+    if hits:
+        return dict(flag=True, why="im Songtext: " + ", ".join(censor(h) for h in hits[:6]))
+    return dict(flag=False, why="Songtext geprüft – nichts gefunden")
+
+
+def _fetch_lyrics(q, dur):
+    if not q.strip():
+        return None
+    try:
+        url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": q})
+        req = urllib.request.Request(url, headers={"User-Agent": "CleanVC/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.load(r)
+    except Exception:
+        return None
+    best = None
+    for item in data:
+        if not item.get("plainLyrics") and not item.get("instrumental"):
+            continue
+        d = abs((item.get("duration") or 0) - dur) if dur else 0
+        if d <= 5 and (best is None or d < best[0]):
+            best = (d, item)
+    if best is None:
+        return None
+    return "" if best[1].get("instrumental") else best[1]["plainLyrics"]
+
+
+# ───────────────────────────── Audio-Bausteine ─────────────────────────────
+
+class Ring:
+    """Thread-sicherer Ringpuffer zwischen zwei Audio-Streams."""
+
+    def __init__(self, size, ch):
+        self.buf = np.zeros((size, ch), np.float32)
+        self.size, self.ch = size, ch
+        self.r = self.w = self.n = 0
+        self.lock = threading.Lock()
+
+    def write(self, x):
+        x = np.asarray(x, np.float32).reshape(-1, self.ch)
+        with self.lock:
+            m = len(x)
+            if m >= self.size:
+                x, m = x[-self.size:], self.size
+            end = self.w + m
+            if end <= self.size:
+                self.buf[self.w:end] = x
+            else:
+                k = self.size - self.w
+                self.buf[self.w:] = x[:k]
+                self.buf[:m - k] = x[k:]
+            self.w = end % self.size
+            self.n += m
+            if self.n > self.size:
+                self.r = (self.r + self.n - self.size) % self.size
+                self.n = self.size
+
+    def read(self, m, max_latency):
+        out = np.zeros((m, self.ch), np.float32)
+        with self.lock:
+            if self.n > max_latency:  # zu viel Verzoegerung -> alte Samples verwerfen
+                drop = self.n - max_latency // 2
+                self.r = (self.r + drop) % self.size
+                self.n -= drop
+            k = min(m, self.n)
+            end = self.r + k
+            if end <= self.size:
+                out[:k] = self.buf[self.r:end]
+            else:
+                j = self.size - self.r
+                out[:j] = self.buf[self.r:]
+                out[j:k] = self.buf[:k - j]
+            self.r = end % self.size
+            self.n -= k
+        return out
+
+
+class PitchShifter:
+    """Echtzeit-Pitch-Shift (Delay-Line mit zwei ueberblendeten Leseköpfen)."""
+
+    def __init__(self, win_ms=45):
+        self.W = int(SR * win_ms / 1000)
+        self.size = 1 << 15
+        self.buf = np.zeros(self.size, np.float32)
+        self.w = 0
+        self.phase = 0.0
+        self.ratio = 1.0
+
+    def process(self, x):
+        n = len(x)
+        ar = np.arange(n)
+        self.buf[(self.w + ar) % self.size] = x
+        if abs(self.ratio - 1.0) < 1e-3:
+            self.w = (self.w + n) % self.size
+            return x
+        step = (1.0 - self.ratio) / self.W
+        ph = (self.phase + step * np.arange(1, n + 1)) % 1.0
+        self.phase = float(ph[-1])
+        out = np.zeros(n, np.float32)
+        for off in (0.0, 0.5):
+            p = (ph + off) % 1.0
+            pos = self.w + ar - (2.0 + p * self.W)
+            i0 = np.floor(pos).astype(np.int64)
+            f = (pos - i0).astype(np.float32)
+            a = self.buf[i0 % self.size]
+            b = self.buf[(i0 + 1) % self.size]
+            out += (a + (b - a) * f) * (np.sin(np.pi * p) ** 2).astype(np.float32)
+        self.w = (self.w + n) % self.size
+        return out
+
+
+class VoiceFX:
+    EFFECTS = ["Normal", "Tief (Monster)", "Etwas tiefer", "Hoch (Chipmunk)",
+               "Etwas hoeher", "Roboter", "Funkgeraet", "Echo", "Halle"]
+
+    def __init__(self):
+        self.effect = "Normal"
+        self.ps = PitchShifter()
+        self.rob_t = 0.0
+        b, a = signal.butter(2, [400, 3200], btype="band", fs=SR)
+        self.rb, self.ra = b, a
+        self.rzi = np.zeros(max(len(a), len(b)) - 1)
+        self.ebuf = np.zeros(SR * 2, np.float32)
+        self.ew = 0
+
+    def set(self, name):
+        self.effect = name
+        self.ps.ratio = {"Tief (Monster)": 0.70, "Etwas tiefer": 0.86,
+                         "Hoch (Chipmunk)": 1.55, "Etwas hoeher": 1.18}.get(name, 1.0)
+
+    def process(self, x):
+        e = self.effect
+        if self.ps.ratio != 1.0:
+            return self.ps.process(x)
+        if e == "Roboter":
+            n = len(x)
+            t = self.rob_t + np.arange(n) / SR
+            self.rob_t = (self.rob_t + n / SR) % 1.0
+            return (0.25 * x + 1.4 * x * np.sin(2 * np.pi * 70 * t)).astype(np.float32)
+        if e == "Funkgeraet":
+            y, self.rzi = signal.lfilter(self.rb, self.ra, x, zi=self.rzi)
+            return (np.tanh(y * 5) * 0.45).astype(np.float32)
+        if e in ("Echo", "Halle"):
+            d = int(SR * (0.28 if e == "Echo" else 0.07))
+            fb = 0.45 if e == "Echo" else 0.6
+            n, size = len(x), len(self.ebuf)
+            idx = (self.ew + np.arange(n)) % size
+            y = x + fb * self.ebuf[(idx - d) % size]
+            self.ebuf[idx] = y
+            self.ew = (self.ew + n) % size
+            return (y * 0.75).astype(np.float32)
+        return x
+
+
+class Limiter:
+    """Verhindert Uebersteuern/Knacksen (schnelle Attack, langsame Release)."""
+
+    def __init__(self, ceiling=0.97):
+        self.g = 1.0
+        self.ceiling = ceiling
+
+    def process(self, x):
+        peak = float(np.max(np.abs(x))) if len(x) else 0.0
+        target = min(1.0, self.ceiling / peak) if peak > 0 else 1.0
+        new = target if target < self.g else self.g + (target - self.g) * 0.05
+        ramp = np.linspace(self.g, new, len(x), dtype=np.float32)[:, None]
+        self.g = new
+        return np.clip(x * ramp, -0.99, 0.99)
+
+
+class Compressor:
+    """Macht Musik dichter/lauter (Lautheits-Boost), der Limiter faengt danach die Spitzen ab."""
+
+    def __init__(self, target=0.45, max_gain=6.0):
+        self.env = 0.1
+        self.g = 1.0
+        self.target = target
+        self.max_gain = max_gain
+
+    def process(self, x):
+        rms = float(np.sqrt(np.mean(x ** 2))) + 1e-6
+        # langsam regeln (ca. 0,3 s rauf / 1,5 s runter) -> kein "Pumpen" mehr
+        self.env += (rms - self.env) * (0.04 if rms > self.env else 0.008)
+        want = min(self.max_gain, max(0.5, self.target / self.env)) if self.env > 0.003 else self.g
+        new = self.g + (want - self.g) * 0.02
+        ramp = np.linspace(self.g, new, len(x), dtype=np.float32)[:, None]
+        self.g = new
+        return x * ramp
+
+
+class SfxPlayer:
+    """Soundboard wie bei Voicemod: mehrere Sounds gleichzeitig, Loop, Stopp-Modi."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = []   # [key, data, pos, loop]
+        self.cache = {}
+        self.volume = 0.9
+
+    def load(self, path):
+        if path not in self.cache:
+            data, sr = sf.read(path, dtype="float32", always_2d=True)
+            if data.shape[1] == 1:
+                data = np.repeat(data, 2, axis=1)
+            data = data[:, :2]
+            if sr != SR:
+                g = np.gcd(sr, SR)
+                data = signal.resample_poly(data, SR // g, sr // g, axis=0).astype(np.float32)
+            pk = float(np.max(np.abs(data))) + 1e-9
+            self.cache[path] = np.ascontiguousarray(data * (0.9 / pk), np.float32)
+        return self.cache[path]
+
+    def segment(self, path, start=0.0, end=None):
+        data = self.load(path)
+        a = max(0, int((start or 0) * SR))
+        b = len(data) if not end else min(len(data), int(end * SR))
+        seg = data[a:b] if b > a else data
+        n = min(len(seg) // 2, int(0.01 * SR))  # 10 ms ein-/ausblenden gegen Knacksen
+        if n > 1:
+            seg = seg.copy()
+            ramp = np.linspace(0, 1, n, dtype=np.float32)[:, None]
+            seg[:n] *= ramp
+            seg[-n:] *= ramp[::-1]
+        return seg
+
+    def play(self, path, start=0.0, end=None, loop=False, key=None, exclusive=False):
+        seg = self.segment(path, start, end)
+        with self.lock:
+            if exclusive:
+                self.active.clear()
+            self.active.append([key or path, seg, 0, bool(loop)])
+
+    def is_playing(self, key):
+        with self.lock:
+            return any(a[0] == key for a in self.active)
+
+    def stop_key(self, key):
+        with self.lock:
+            self.active = [a for a in self.active if a[0] != key]
+
+    def playing_keys(self):
+        with self.lock:
+            return {a[0] for a in self.active}
+
+    def stop(self):
+        with self.lock:
+            self.active.clear()
+
+    def render(self, n):
+        out = np.zeros((n, 2), np.float32)
+        with self.lock:
+            keep = []
+            for item in self.active:
+                key, data, pos, loop = item
+                got = 0
+                while got < n:
+                    chunk = data[pos:pos + (n - got)]
+                    out[got:got + len(chunk)] += chunk
+                    got += len(chunk)
+                    pos += len(chunk)
+                    if pos >= len(data):
+                        if loop and len(data) > 0:
+                            pos = 0
+                        else:
+                            break
+                item[2] = pos
+                if loop or pos < len(data):
+                    keep.append(item)
+            self.active = keep
+        return out * self.volume
+
+
+class Player:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = None
+        self.pos = 0
+        self.playing = False
+        self.ended = False
+        self.volume = 0.8
+        self.voice_opt = True
+        self.end_at = 0  # Sample, an dem der Song endet (0 = bis zum Schluss)
+        self.hb, self.ha = signal.butter(2, 85, btype="high", fs=SR)
+        self.zi = np.zeros((2, 2))
+
+        self.alt = None       # Original-Spur (nur fuer deine Kopfhoerer, wenn ein zensierter Song laeuft)
+        self.alt_chunk = None
+        self.zi2 = np.zeros((2, 2))
+        self.cache = {}       # vorgeladene Songs: path -> fertiges Audio (fuer sofortigen Wechsel)
+        self.token = 0        # zaehlt Ladevorgaenge hoch, alte (ueberholte) Ladevorgaenge werden verworfen
+        self.fade_out = False
+
+    @staticmethod
+    def _decode(path):
+        raw, sr = sf.read(path, dtype="float32", always_2d=True)
+        if raw.shape[1] == 1:
+            raw = np.repeat(raw, 2, axis=1)
+        raw = raw[:, :2]
+        rms = float(np.sqrt(np.mean(raw ** 2))) + 1e-9
+        raw *= min(0.16 / rms, 4.0)  # alle Songs gleich laut
+        return raw, sr
+
+    @staticmethod
+    def _resample(x, sr):
+        if sr == SR:
+            return np.ascontiguousarray(x, np.float32)
+        g = np.gcd(sr, SR)
+        return signal.resample_poly(x, SR // g, sr // g, axis=0).astype(np.float32)
+
+    def preload(self, path):
+        """Laedt einen Song komplett im Hintergrund vor (max. 3 im Speicher)."""
+        if path in self.cache:
+            return
+        try:
+            raw, sr = self._decode(path)
+            data = self._resample(raw, sr)
+        except Exception:
+            return
+        self.cache[path] = data
+        while len(self.cache) > 3:
+            self.cache.pop(next(iter(self.cache)))
+
+    def _install(self, data, pos, end_at, token):
+        n = min(len(data) - pos, int(0.03 * SR))
+        if n > 1:  # 30 ms einblenden
+            data = data.copy()
+            data[pos:pos + n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
+        with self.lock:
+            if token != self.token:
+                return False
+            self.data = data
+            self.pos = pos
+            self.end_at = end_at
+            self.ended = False
+            self.zi = np.zeros((2, 2))
+            self.playing = True
+        return True
+
+    def load(self, path, start=0.0, end=0.0, alt_path=None):
+        """Startet einen Song so schnell wie moeglich (die ersten Sekunden zuerst, der Rest laedt nach).
+        alt_path: Original eines zensierten Songs -> laeuft synchron fuer deine Kopfhoerer mit."""
+        with self.lock:
+            self.token += 1
+            token = self.token
+            if self.playing:
+                self.fade_out = True  # alten Song kurz ausblenden statt abzuhacken
+            self.alt = None
+        end_at = int(end * SR) if end else 0
+        if alt_path and os.path.exists(alt_path):
+            raw, sr = self._decode(path)
+            data = self._resample(raw, sr)
+            araw, asr = self._decode(alt_path)
+            alt = self._resample(araw, asr)
+            n = min(len(data), len(alt))
+            ok = self._install(data[:n], min(int(start * SR), n - 1), end_at, token)
+            if ok:
+                with self.lock:
+                    if token == self.token:
+                        self.alt = alt[:n]
+                        self.zi2 = np.zeros((2, 2))
+            return ok
+        if path in self.cache:
+            data = self.cache[path]
+            return self._install(data, min(int(start * SR), len(data) - 1), end_at, token)
+        raw, sr = self._decode(path)
+        if sr == SR:
+            return self._install(np.ascontiguousarray(raw), min(int(start * SR), len(raw) - 1), end_at, token)
+        # erst ein kurzes Stueck ab Startpunkt umrechnen und sofort abspielen ...
+        g = np.gcd(sr, SR)
+        up, down = SR // g, sr // g
+        pad = down * max(1, int(0.1 * sr / down))
+        a = (int(start * sr) // down) * down
+        b = min(len(raw), a + down * max(1, int(8 * sr / down)))
+        head = self._resample(raw[a:min(len(raw), b + pad)], sr)[:(b - a) * up // down]
+        if not self._install(head, 0, max(0, end_at - a * up // down) if end_at else 0, token):
+            return False
+        # ... dann den Rest im Hintergrund dranhaengen
+        if b < len(raw):
+            tail = self._resample(raw[b - pad:], sr)[pad * up // down:]
+            with self.lock:
+                if token == self.token:
+                    self.data = np.concatenate([self.data, tail])
+        return True
+
+    @property
+    def length(self):
+        return 0 if self.data is None else len(self.data)
+
+    def seek(self, frac):
+        with self.lock:
+            if self.data is not None:
+                self.pos = int(max(0.0, min(1.0, frac)) * (len(self.data) - 1))
+
+    def render(self, n):
+        with self.lock:
+            self.alt_chunk = None
+            if self.data is None or not self.playing:
+                return np.zeros((n, 2), np.float32)
+            limit = self.end_at if self.end_at else len(self.data)
+            p0 = self.pos
+            chunk = self.data[self.pos:min(self.pos + n, limit)]
+            if self.fade_out:
+                self.fade_out = False
+                self.playing = False
+                c = np.zeros((n, 2), np.float32)
+                c[:len(chunk)] = chunk * np.linspace(1, 0, len(chunk), dtype=np.float32)[:, None]
+                return (c * self.volume).astype(np.float32)
+            self.pos += len(chunk)
+            if len(chunk) < n:
+                chunk = np.vstack([chunk, np.zeros((n - len(chunk), 2), np.float32)])
+                self.playing = False
+                self.ended = True
+            if self.alt is not None:
+                a = np.zeros((n, 2), np.float32)
+                seg = self.alt[p0:min(p0 + n, limit, len(self.alt))]
+                a[:len(seg)] = seg
+                if self.voice_opt:
+                    a = np.repeat(a.mean(axis=1, keepdims=True), 2, axis=1)
+                    a, self.zi2 = signal.lfilter(self.hb, self.ha, a, axis=0, zi=self.zi2)
+                self.alt_chunk = (a * self.volume).astype(np.float32)
+            if self.voice_opt:
+                # Mono (Voice-Chat ist mono -> keine Ausloeschungen) + Bass-Filter gegen Matsch
+                mono = chunk.mean(axis=1, keepdims=True)
+                chunk = np.repeat(mono, 2, axis=1)
+                chunk, self.zi = signal.lfilter(self.hb, self.ha, chunk, axis=0, zi=self.zi)
+            return (chunk * self.volume).astype(np.float32)
+
+
+def _shelf(f0, gain_db, kind):
+    """Biquad-Kuhschwanzfilter (Bass/Hoehen) nach RBJ-Cookbook."""
+    A = 10 ** (gain_db / 40)
+    w0 = 2 * np.pi * f0 / SR
+    cw, sw = np.cos(w0), np.sin(w0)
+    alpha = sw / 2 * np.sqrt(2)
+    sq = 2 * np.sqrt(A) * alpha
+    if kind == "low":
+        b = [A * ((A + 1) - (A - 1) * cw + sq), 2 * A * ((A - 1) - (A + 1) * cw), A * ((A + 1) - (A - 1) * cw - sq)]
+        a = [(A + 1) + (A - 1) * cw + sq, -2 * ((A - 1) + (A + 1) * cw), (A + 1) + (A - 1) * cw - sq]
+    else:
+        b = [A * ((A + 1) + (A - 1) * cw + sq), -2 * A * ((A - 1) + (A + 1) * cw), A * ((A + 1) + (A - 1) * cw - sq)]
+        a = [(A + 1) - (A - 1) * cw + sq, 2 * ((A - 1) - (A + 1) * cw), (A + 1) - (A - 1) * cw - sq]
+    return np.array(b) / a[0], np.array(a) / a[0]
+
+
+class MicProcessor:
+    """Mikro anpassen: Brummfilter, Bass/Hoehen, Rauschsperre (Noise-Gate), automatische Lautstaerke."""
+
+    def __init__(self):
+        self.hpf = True          # Brumm-/Trittschallfilter (unter 90 Hz weg)
+        self.bass = 0.0          # dB (-12 .. +12)
+        self.treble = 0.0        # dB
+        self.gate = 0.0          # 0 = aus, sonst Schwelle 0..1 (Anteil)
+        self.autolevel = False
+        self._hb, self._ha = signal.butter(2, 90, btype="high", fs=SR)
+        self._hz = np.zeros(2)
+        self._eq = {}
+        self._genv = 0.0
+        self._gg = 1.0
+        self._hold = 0
+        self._comp = Compressor(target=0.12, max_gain=4.0)
+        self.level = 0.0         # Pegel nach der Bearbeitung (fuer die Anzeige)
+        self.raw_level = 0.0
+
+    def _eqf(self, kind, f0, db, x):
+        key = (kind, round(db, 1))
+        st = self._eq.get(kind)
+        if st is None or st[0] != key:
+            b, a = _shelf(f0, db, kind)
+            zi = st[3] if st else np.zeros(2)
+            st = [key, b, a, zi]
+            self._eq[kind] = st
+        y, st[3] = signal.lfilter(st[1], st[2], x, zi=st[3])
+        return y
+
+    def process(self, x):
+        self.raw_level = max(self.raw_level * 0.85, float(np.max(np.abs(x))) if len(x) else 0)
+        if self.hpf:
+            x, self._hz = signal.lfilter(self._hb, self._ha, x, zi=self._hz)
+        if abs(self.bass) > 0.2:
+            x = self._eqf("low", 200, self.bass, x)
+        if abs(self.treble) > 0.2:
+            x = self._eqf("high", 4000, self.treble, x)
+        if self.gate > 0.001:
+            rms = float(np.sqrt(np.mean(x ** 2))) if len(x) else 0
+            thr = 0.002 + self.gate * 0.08
+            if rms > thr:
+                self._hold = int(0.25 * SR / max(1, len(x)))   # 250 ms nachhalten, damit Wortenden nicht abreissen
+            elif self._hold > 0:
+                self._hold -= 1
+            target = 1.0 if self._hold > 0 else 0.0
+            new = self._gg + (target - self._gg) * (0.6 if target > self._gg else 0.15)
+            x = x * np.linspace(self._gg, new, len(x), dtype=np.float32)
+            self._gg = new
+        if self.autolevel:
+            x = self._comp.process(x[:, None])[:, 0]
+        x = np.clip(x, -1, 1).astype(np.float32)
+        self.level = max(self.level * 0.85, float(np.max(np.abs(x))) if len(x) else 0)
+        return x
+
+
+class Engine:
+    def __init__(self, player, fx):
+        self.player, self.fx = player, fx
+        self.mic_ring = Ring(SR, 1)
+        self.mon_ring = Ring(SR, 2)
+        self.mic_gain = 1.0
+        self.mic_proc = MicProcessor()
+        self.stable = True   # groesserer Puffer -> kein Knacksen/Stottern auf langsameren PCs
+        self.mic_on = True
+        self.mon_vol = 0.6
+        self.mon_voice = False
+        self.duck = True
+        self.duck_level = 0.35
+        self.duck_g = 1.0
+        self.hold = 0
+        self.lim = Limiter()
+        self.comp1 = Compressor(target=0.28, max_gain=3.0)   # Boost: lauter, klingt natuerlich
+        self.comp2 = Compressor(target=0.40, max_gain=5.0)   # Mega-Boost: maximal laut
+        self.boost = 0  # 0 = aus, 1 = Boost, 2 = Mega-Boost
+        self.sfx = SfxPlayer()
+        self.app_ring = Ring(SR, 2)   # Ton einer anderen App (z. B. Spotify)
+        self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
+        self.app_vol = 0.8
+        self.app_on = False
+        self.preview = SfxPlayer()  # Vorhoeren beim Schneiden: nur Kopfhoerer, nicht Roblox
+        self.peak = 0.0
+        self.streams = []
+        self.out_ch = 2
+        self.mon_ch = 2
+
+    def start(self, mic, out, mon):
+        self.stop()
+        lat = "high" if self.stable else "low"
+        bs = 1024 if self.stable else BLOCK
+        try:
+            if mic is not None:
+                s = sd.InputStream(device=mic, channels=1, samplerate=SR, blocksize=bs,
+                                   dtype="float32", latency=lat, callback=self._mic_cb)
+                s.start()
+                self.streams.append(s)
+            self.out_ch = min(2, sd.query_devices(out)["max_output_channels"])
+            s = sd.OutputStream(device=out, channels=self.out_ch, samplerate=SR, blocksize=bs,
+                                dtype="float32", latency=lat, callback=self._out_cb)
+            s.start()
+            self.streams.append(s)
+            if mon is not None:
+                self.mon_ch = min(2, sd.query_devices(mon)["max_output_channels"])
+                s = sd.OutputStream(device=mon, channels=self.mon_ch, samplerate=SR, blocksize=bs,
+                                    dtype="float32", latency=lat, callback=self._mon_cb)
+                s.start()
+                self.streams.append(s)
+        except Exception:
+            self.stop()
+            raise
+
+    def stop(self):
+        for s in self.streams:
+            try:
+                s.stop()
+                s.close()
+            except Exception:
+                pass
+        self.streams = []
+
+    @property
+    def running(self):
+        return bool(self.streams)
+
+    def _mic_cb(self, indata, frames, t, status):
+        self.mic_ring.write(indata[:, :1])
+
+    def _out_cb(self, outdata, frames, t, status):
+        try:
+            v = self.mic_ring.read(frames, int(SR * (0.12 if self.stable else 0.06)))[:, 0] * self.mic_gain
+            if not self.mic_on:
+                v[:] = 0
+            v = self.mic_proc.process(v.astype(np.float32))
+            v = self.fx.process(v)
+            m = self.player.render(frames)
+            m_alt = self.player.alt_chunk if not self.hear_beep else None
+
+            # Ducking: Musik leiser, wenn du redest
+            if self.duck and self.mic_on and np.sqrt(np.mean(v ** 2)) > 0.02:
+                self.hold = int(0.45 * SR / frames)
+            elif self.hold > 0:
+                self.hold -= 1
+            target = self.duck_level if (self.duck and self.hold > 0) else 1.0
+            new = self.duck_g + (target - self.duck_g) * (0.5 if target < self.duck_g else 0.06)
+            ramp = np.linspace(self.duck_g, new, frames, dtype=np.float32)[:, None]
+            m = m * ramp
+            if m_alt is not None:
+                m_alt = m_alt * ramp
+            self.duck_g = new
+            if self.boost == 1:
+                m = self.comp1.process(m)
+            elif self.boost == 2:
+                m = self.comp2.process(m)
+                m = np.tanh(m * 1.15) / np.tanh(1.15)  # weiche Saettigung: deutlich lauter, ohne hartes Knacken
+            self.sfx_last = self.sfx.render(frames)
+            m = m + self.sfx_last
+            self.app_ring_last = 0
+            if self.app_on:
+                # App-Sound (z. B. Spotify) wird beim Reden genauso leiser wie die Playlist
+                self.app_ring_last = self.app_ring.read(frames, int(SR * 0.15)) * self.app_vol * ramp
+                m = m + self.app_ring_last
+
+            mix = self.lim.process(m + v[:, None])
+            self.peak = max(self.peak * 0.85, float(np.max(np.abs(mix))))
+            if self.out_ch == 1:
+                outdata[:, 0] = mix.mean(axis=1)
+            else:
+                outdata[:] = mix
+            if m_alt is not None:  # Kopfhoerer: Original statt Piepton
+                extra = self.sfx_last + (self.app_ring_last if self.app_on else 0)
+                mon = m_alt + extra + (v[:, None] if self.mon_voice else 0)
+            else:
+                mon = mix if self.mon_voice else m
+            self.mon_ring.write(mon * self.mon_vol + self.preview.render(frames))
+        except Exception:
+            outdata.fill(0)
+
+    def _mon_cb(self, outdata, frames, t, status):
+        d = self.mon_ring.read(frames, int(SR * 0.1))
+        if self.mon_ch == 1:
+            outdata[:, 0] = d.mean(axis=1)
+        else:
+            outdata[:] = d
+
+
+# ───────────────────────────────── GUI ─────────────────────────────────
+
+BG, PANEL, FG, ACC, MUTED = "#15161c", "#1f2129", "#e8e8ee", "#7c5cff", "#8a8ca0"
+
+
+def list_devices():
+    ins, outs = [], []
+    apis = sd.query_hostapis()
+    for i, d in enumerate(sd.query_devices()):
+        api = apis[d["hostapi"]]["name"]
+        if "WDM-KS" in api:
+            continue
+        label = f"{d['name']}  [{api.replace('Windows ', '')}]"
+        if d["max_input_channels"] > 0:
+            ins.append((label, i))
+        if d["max_output_channels"] > 0:
+            outs.append((label, i))
+    return ins, outs
+
+
+def fmt(sec):
+    sec = int(sec)
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+
+
+# ───────────────────────────── Cover-Bilder ─────────────────────────────
+
+COVER_DIR = os.path.join(BASE_DIR, "covers")
+
+
+def _cover_file(path):
+    import hashlib
+    return os.path.join(COVER_DIR, hashlib.md5(path.encode("utf-8")).hexdigest()[:16] + ".jpg")
+
+
+def find_cover(path, title_hint=None):
+    """Sucht ein Cover: 1) in der Datei (ID3), 2) per iTunes-Suche. Gibt Bildpfad oder None zurueck."""
+    dst = _cover_file(path)
+    if os.path.exists(dst):
+        return dst
+    os.makedirs(COVER_DIR, exist_ok=True)
+    if mutagen is not None:
+        try:
+            mf = mutagen.File(path)
+            if mf is not None and mf.tags is not None:
+                for k in mf.tags.keys():
+                    if str(k).startswith("APIC"):
+                        with open(dst, "wb") as f:
+                            f.write(mf.tags[k].data)
+                        return dst
+        except Exception:
+            pass
+    q = title_hint or _clean_title(os.path.splitext(os.path.basename(path))[0])
+    q = re.sub(r"\((official|lyric|audio|video|music)[^)]*\)", "", q, flags=re.I).strip()
+    try:
+        url = "https://itunes.apple.com/search?" + urllib.parse.urlencode({"term": q, "entity": "song", "limit": 1})
+        req = urllib.request.Request(url, headers={"User-Agent": "CleanVC/1.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            res = json.load(r).get("results", [])
+        if res and res[0].get("artworkUrl100"):
+            art = res[0]["artworkUrl100"].replace("100x100", "300x300")
+            with urllib.request.urlopen(urllib.request.Request(art, headers={"User-Agent": "CleanVC/1.0"}), timeout=8) as r:
+                data = r.read()
+            with open(dst, "wb") as f:
+                f.write(data)
+            return dst
+    except Exception:
+        pass
+    return None
+
+
+def save_cover_from_url(path, url):
+    try:
+        os.makedirs(COVER_DIR, exist_ok=True)
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CleanVC/1.0"}), timeout=10) as r:
+            data = r.read()
+        dst = _cover_file(path)
+        with open(dst, "wb") as f:
+            f.write(data)
+        return dst
+    except Exception:
+        return None
+
+
+# ───────────────────────────── App-Sound (z. B. Spotify) ─────────────────────────────
+
+def list_audio_apps():
+    """Liefert [(pid, name)] von Programmen, die gerade Ton abspielen (Windows)."""
+    apps = []
+    try:
+        from pycaw.pycaw import AudioUtilities
+        seen = set()
+        for sess in AudioUtilities.GetAllSessions():
+            p = sess.Process
+            if p is None:
+                continue
+            name = p.name()
+            if name.lower() in ("python.exe", "pythonw.exe") or p.pid in seen:
+                continue
+            seen.add(p.pid)
+            apps.append((p.pid, name))
+    except Exception:
+        pass
+    return sorted(apps, key=lambda a: a[1].lower())
+
+
+class AppCapture:
+    """Nimmt den Ton genau EINES Programms auf (Windows 10 2004+ / Windows 11) und schreibt ihn in einen Ringpuffer."""
+
+    def __init__(self, ring):
+        self.ring = ring
+        self.tap = None
+        self.pid = None
+        self.error = ""
+
+    def start(self, pid):
+        self.stop()
+        try:
+            import proctap
+            Cap = getattr(proctap, "ProcessAudioCapture", None) or getattr(proctap, "ProcTap")
+        except Exception as e:
+            self.error = f"Bibliothek fehlt: {e}"
+            return False
+
+        def on_data(pcm, frames):
+            try:
+                a = np.frombuffer(pcm, dtype=np.float32)
+                if a.size:
+                    self.ring.write(a.reshape(-1, 2))
+            except Exception:
+                pass
+        try:
+            try:
+                self.tap = Cap(pid, on_data=on_data, resample_quality="fast")
+            except TypeError:
+                self.tap = Cap(pid, on_data=on_data)
+            self.tap.start()
+            self.pid = pid
+            return True
+        except Exception as e:
+            self.error = str(e)
+            self.tap = None
+            return False
+
+    def stop(self):
+        if self.tap is not None:
+            try:
+                self.tap.stop()
+                self.tap.close()
+            except Exception:
+                pass
+        self.tap = None
+        self.pid = None
+
+
+# ───────────────────────────── Zensur (Schimpfwoerter ersetzen) ─────────────────────────────
+
+_WHISPER = {}
+
+
+def _whisper_model(progress):
+    if "m" in _WHISPER:
+        return _WHISPER["m"]
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        progress("⚙ Installiere Spracherkennung (einmalig) …")
+        _pip("faster-whisper")
+        import importlib
+        importlib.invalidate_caches()
+        from faster_whisper import WhisperModel
+    progress("⚙ Lade Sprachmodell (einmalig ca. 500 MB) …")
+    _WHISPER["m"] = WhisperModel("small", device="cpu", compute_type="int8")
+    return _WHISPER["m"]
+
+
+def make_beep(n, freq=1000, vol=0.5):
+    t = np.arange(n) / SR
+    return (vol * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def fetch_synced_lyrics(path):
+    """Zeitgenauer Songtext von lrclib: [(zeit_in_s, zeile)]"""
+    base = _clean_title(os.path.splitext(os.path.basename(path))[0])
+    base = re.sub(r"\s+\d+$", "", base)  # "Song 2" -> "Song"
+    try:
+        dur = sf.info(path).duration
+    except Exception:
+        dur = 0
+    for q in (base, re.sub(r"\(.*?\)", "", base).strip()):
+        try:
+            url = "https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": q})
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CleanVC/1.0"}), timeout=10) as r:
+                data = json.load(r)
+        except Exception:
+            continue
+        best = None
+        for item in data:
+            if not item.get("syncedLyrics"):
+                continue
+            d = abs((item.get("duration") or 0) - dur) if dur else 0
+            if d <= 6 and (best is None or d < best[0]):
+                best = (d, item)
+        if best:
+            out = []
+            for line in best[1]["syncedLyrics"].splitlines():
+                m = re.match(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)", line)
+                if m:
+                    out.append((int(m.group(1)) * 60 + float(m.group(2)), m.group(3).strip()))
+            if out:
+                return out
+    return []
+
+
+LYR_DIR = os.path.join(BASE_DIR, "lyrics")
+
+
+def _lyr_file(path, kind):
+    import hashlib
+    os.makedirs(LYR_DIR, exist_ok=True)
+    return os.path.join(LYR_DIR, hashlib.md5(path.encode("utf-8")).hexdigest()[:16] + "." + kind + ".json")
+
+
+def get_lyrics(path):
+    """Songtext fuer die Anzeige: dict(synced=[(t, zeile)], plain=str|None). Wird zwischengespeichert."""
+    f = _lyr_file(path, "lrc")
+    if os.path.exists(f):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
+            return dict(synced=[tuple(x) for x in d.get("synced", [])], plain=d.get("plain"))
+        except Exception:
+            pass
+    synced = fetch_synced_lyrics(path)
+    plain = None
+    if not synced:
+        name = _clean_title(os.path.splitext(os.path.basename(path))[0])
+        try:
+            dur = sf.info(path).duration
+        except Exception:
+            dur = 0
+        plain = _fetch_lyrics(re.sub(r"\s+\d+$", "", name), dur) or None
+    d = dict(synced=synced, plain=plain)
+    if synced or plain:
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False)
+    return d
+
+
+def cached_words(path):
+    f = _lyr_file(path, "asr")
+    if os.path.exists(f):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            pass
+    return None
+
+
+def transcribe_words(path, progress, hot=()):
+    """Spracherkennung mit Wort-Zeitstempeln: [{"s":start, "e":ende, "w":wort}] (zwischengespeichert)."""
+    c = cached_words(path)
+    if c is not None:
+        return c
+    model = _whisper_model(progress)
+    progress("🎤 Erkenne Songtext …")
+    kw = dict(word_timestamps=True, vad_filter=False, beam_size=5)
+    if hot:
+        kw["hotwords"] = " ".join(hot)
+    raw, sr = sf.read(path, dtype="float32", always_2d=True)
+    mono = raw.mean(axis=1)
+    if sr != 16000:
+        g = np.gcd(sr, 16000)
+        mono = signal.resample_poly(mono, 16000 // g, sr // g).astype(np.float32)
+    segments, info = model.transcribe(np.ascontiguousarray(mono, np.float32), **kw)
+    words = []
+    dur = info.duration or 1
+    for seg in segments:
+        progress(f"🎤 Erkenne Songtext … {min(99, int(seg.end / dur * 100))}%")
+        for w in (seg.words or []):
+            words.append(dict(s=round(w.start, 3), e=round(w.end, 3), w=w.word.strip()))
+    with open(_lyr_file(path, "asr"), "w", encoding="utf-8") as fh:
+        json.dump(words, fh, ensure_ascii=False)
+    return words
+
+
+def _norm(w):
+    return re.sub(r"[^\wäöüß]", "", w.lower())
+
+
+def locate_words(path, picks, progress):
+    """Findet Zeiten fuer manuell gewaehlte Woerter. picks = [(text, t_est oder None, t_line_start, t_line_end)]
+    Rueckgabe: [(start, ende, text)], nicht gefundene Woerter."""
+    import difflib
+    words = transcribe_words(path, progress)
+    hits, missing = [], []
+    for text, est, l0, l1 in picks:
+        n = _norm(text)
+        best = None
+        for w in words:
+            if est is not None and not (l0 - 1.5 <= w["s"] <= l1 + 1.5):
+                continue
+            r = difflib.SequenceMatcher(None, n, _norm(w["w"])).ratio()
+            if r >= 0.6:
+                dist = abs(w["s"] - est) if est is not None else 0
+                if best is None or (r, -dist) > (best[0], -best[1]):
+                    best = (r, dist, w)
+        if best:
+            w = best[2]
+            hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, text))
+        elif est is not None:
+            hits.append((max(0.0, est - 0.7), est + 0.9, text + " (geschätzt)"))
+        else:
+            missing.append(text)
+    hits.sort()
+    return hits, missing
+
+
+def find_bad_words(path, progress, lyrics_hint=""):
+    """Spracherkennung mit Wort-Zeitstempeln + zeitgenauer Songtext als Absicherung. Gibt [(start, ende, wort)] zurueck."""
+    synced = get_lyrics(path)["synced"]
+    if synced and not lyrics_hint:
+        lyrics_hint = "\n".join(t for _, t in synced)
+    hot = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics_hint or "")})
+    hits = []
+    for w in transcribe_words(path, progress, hot):
+        if BAD_RE.search(w["w"]):
+            hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["w"]))
+    # Absicherung: Woerter, die laut Songtext an einer Stelle gesungen werden, die Erkennung aber verpasst hat
+    for k, (t0, line) in enumerate(synced):
+        t1 = synced[k + 1][0] if k + 1 < len(synced) else t0 + 4.0
+        t1 = min(t1, t0 + 8.0)
+        for m in BAD_RE.finditer(line):
+            est = t0 + (m.start() / max(1, len(line))) * (t1 - t0)
+            if any(a - 1.2 <= est <= b + 1.2 for a, b, _ in hits):
+                continue
+            # Schaetzung ist ungenau -> etwas groesseres Fenster
+            hits.append((max(0.0, est - 0.7), est + 0.9, m.group(0) + " (Songtext)"))
+    hits.sort()
+    merged = []
+    for a, b, w in hits:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]), merged[-1][2])
+        else:
+            merged.append((a, b, w))
+    return merged
+
+
+def censor_song(path, hits, mode="beep", beep_freq=1000, beep_vol=0.5, sound_path=None):
+    """Erzeugt eine zensierte Kopie. mode: beep | sound | silence"""
+    data, sr = sf.read(path, dtype="float32", always_2d=True)
+    if sr != SR:
+        g = np.gcd(sr, SR)
+        data = signal.resample_poly(data, SR // g, sr // g, axis=0).astype(np.float32)
+    data = data[:, :2] if data.shape[1] >= 2 else np.repeat(data, 2, axis=1)
+    rep_snd = None
+    if mode == "sound" and sound_path:
+        try:
+            rep_snd = SfxPlayer().load(sound_path) * 0.8
+        except Exception:
+            rep_snd = None
+    fade = int(0.008 * SR)
+    for a, b, _w in hits:
+        i, j = int(a * SR), min(len(data), int(b * SR))
+        n = j - i
+        if n <= 2 * fade:
+            continue
+        env = np.zeros(n, np.float32)  # 1 = Original, 0 = ersetzt
+        env[:fade] = np.linspace(1, 0, fade)
+        env[-fade:] = np.linspace(0, 1, fade)
+        orig = data[i:j] * env[:, None]          # Originalton aus-/einblenden
+        if mode == "beep":
+            fill = make_beep(n, beep_freq, beep_vol)[:, None] * (1 - env[:, None])
+        elif mode == "sound" and rep_snd is not None:
+            r = np.resize(rep_snd, (n, 2)) if len(rep_snd) < n else rep_snd[:n]
+            fill = r * (1 - env[:, None])
+        else:
+            fill = 0
+        data[i:j] = orig + fill
+    base, _ = os.path.splitext(path)
+    out = base + " (zensiert).mp3"
+    try:
+        sf.write(out, data, SR, format="MP3")
+    except Exception:
+        out = base + " (zensiert).wav"
+        sf.write(out, data, SR)
+    return out
+
+
+# ───────────────────────────── Auto-Update ─────────────────────────────
+
+def _vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+def check_update(timeout=6):
+    """Fragt GitHub nach der neuesten Version. Rueckgabe: dict aus version.json oder None."""
+    try:
+        req = urllib.request.Request(UPDATE_URL + "version.json?nocache=" + str(random.random()),
+                                     headers={"User-Agent": "CleanVC/" + VERSION, "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            info = json.load(r)
+        if _vtuple(info.get("version", "0")) > _vtuple(VERSION):
+            return info
+    except Exception:
+        pass
+    return None
+
+
+def install_update(info, progress):
+    """Laedt alle Dateien, prueft sie (SHA-256) und ersetzt sie erst, wenn ALLES geklappt hat."""
+    import hashlib
+    import tempfile
+    files = info.get("files", {})
+    tmp = tempfile.mkdtemp(prefix="cleanvc_upd_")
+    staged = []
+    for n, (name, sha) in enumerate(files.items(), 1):
+        if "/" in name or "\\" in name or name.startswith("."):
+            raise RuntimeError(f"Ungültiger Dateiname im Update: {name}")
+        progress(f"⬇ Lade Update {n}/{len(files)}: {name}")
+        req = urllib.request.Request(UPDATE_URL + urllib.parse.quote(name) + "?v=" + info["version"],
+                                     headers={"User-Agent": "CleanVC/" + VERSION})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise RuntimeError(f"Prüfsumme stimmt nicht: {name} (Update abgebrochen, nichts verändert)")
+        dst = os.path.join(tmp, name)
+        with open(dst, "wb") as f:
+            f.write(data)
+        staged.append(name)
+    old_req = ""
+    try:
+        with open(os.path.join(BASE_DIR, "requirements.txt"), encoding="utf-8") as f:
+            old_req = f.read()
+    except Exception:
+        pass
+    for name in staged:   # erst jetzt ersetzen (alte Version als .bak behalten)
+        dst = os.path.join(BASE_DIR, name)
+        if os.path.exists(dst):
+            shutil.copy2(dst, dst + ".bak")
+        shutil.copy2(os.path.join(tmp, name), dst)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if "requirements.txt" in staged:
+        with open(os.path.join(BASE_DIR, "requirements.txt"), encoding="utf-8") as f:
+            if f.read() != old_req:
+                progress("⚙ Installiere neue Pakete …")
+                _pip("-r", os.path.join(BASE_DIR, "requirements.txt"))
+    return True

@@ -1,0 +1,32 @@
+CleanVC – Musik, Soundboard & Voicechanger für Roblox und Discord
+===================================================================
+
+INSTALLIEREN
+1. Den ganzen Ordner "CleanVC" an einen festen Ort legen (z. B. Desktop oder Dokumente).
+   Nicht im ZIP lassen, sondern zuerst entpacken!
+2. "Installieren.bat" doppelklicken und warten (ein paar Minuten).
+   - Wenn Windows fragt ("Möchten Sie zulassen …"): JA klicken (für VB-Cable).
+   - Wenn Windows "Der Computer wurde durch Windows geschützt" zeigt:
+     auf "Weitere Informationen" und dann "Trotzdem ausführen" klicken.
+3. Falls VB-Cable neu installiert wurde: PC neu starten.
+4. CleanVC über das Symbol auf dem Desktop starten.
+
+EINRICHTEN
+- In CleanVC unter "Einstellungen": dein Mikrofon wählen, "Senden an" = CABLE Input.
+- In Roblox (Esc → Settings → Input Device) bzw. Discord (Sprache & Video → Mikrofon):
+  "CABLE Output" wählen. In Discord am besten Aufnahmeprofil "Studio".
+
+BENUTZEN
+- Musik: YouTube-Link oder Songname eingeben → "Laden". Doppelklick = abspielen.
+- 🔒 Jugendschutz-Sperre: Songs mit Schimpfwörtern werden gesperrt (Roblox kann dich sonst bannen).
+- 🧼 Zensieren: ersetzt Schimpfwörter durch Piepton, eigenen Sound oder Stille.
+- 🧼 Auto-Zensur: Songs mit Schimpfwörtern werden automatisch zensiert. Piepton/Sound änderbar – bereits
+  zensierte Songs werden dann automatisch mit dem neuen Ton aktualisiert.
+- 📝 Songtext: Text ansehen, prüfen ob der Filter richtig lag, Wörter anklicken und selbst zensieren.
+- 🎙 Mikrofon: Lautstärke, Bass/Höhen, Rauschsperre und automatische Lautstärke einstellen.
+- Soundboard: Klick = abspielen, Rechtsklick = Loop/Schneiden/Umbenennen.
+- App-Sound: Ton aus Spotify o. Ä. direkt ins Mikro schicken.
+- Hotkeys (auch im Spiel): F7 Zurück · F9 Play/Pause · F10 Weiter · F8 Mikro an/aus
+
+Voraussetzung: Windows 10 (ab Version 2004) oder Windows 11, Internet für die Installation.
+Hinweis: Laute Musik im Roblox-Voice-Chat kann als störend gemeldet werden – spiel sie nur, wo andere einverstanden sind.

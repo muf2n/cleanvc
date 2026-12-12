@@ -1,0 +1,9 @@
+{
+ "version": "2.4.2",
+ "notes": "Spotify/App-Sound wird beim Reden leiser, stabiler Modus gegen Knacksen.",
+ "files": {
+  "core.py": "16ca6024e9df89d823e0ec8e2471a2937a251a28d6fab5920bdc3b4b3e7ab71e",
+  "cleanvc.py": "381db0d36091ddfd75f91d867181e729a543ee33798859c4153c77ae3ceb9d0a",
+  "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
+ }
+}

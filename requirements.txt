@@ -1,0 +1,12 @@
+numpy
+scipy
+sounddevice
+soundfile
+keyboard
+mutagen
+pillow
+pycaw
+proc-tap
+yt-dlp[default]
+imageio-ffmpeg
+faster-whisper

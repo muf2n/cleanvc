@@ -104,8 +104,8 @@ class Slider(tk.Canvas):
 
 class App(tk.Tk):
     PROFILE_DEFAULTS = {
-        "roblox": dict(music=100, boost=1, vopt=True, lock=True, duck=True, mic_vol=0, mic_on=False),
-        "discord": dict(music=100, boost=0, vopt=False, lock=False, duck=True, mic_vol=0, mic_on=False),
+        "roblox": dict(music=100, boost=1, vopt=True, lock=True, duck=True, mic_vol=100, mic_on=True),
+        "discord": dict(music=100, boost=0, vopt=False, lock=False, duck=True, mic_vol=100, mic_on=True),
     }
 
     def __init__(self):
@@ -128,6 +128,7 @@ class App(tk.Tk):
         self.coverq = queue.Queue()
         self.playlist, self.sounds, self.trims, self.profiles = [], [], {}, {}
         self.current, self.sel, self.sb_sel = -1, -1, -1
+        self.playlists, self.view, self.upnext, self.play_ctx = {}, None, [], None
         self.checks, self.durs, self.imgs = {}, {}, {}
         try:
             with open(LYR_CACHE, encoding="utf-8") as f:
@@ -166,11 +167,11 @@ class App(tk.Tk):
     def _init_vars(self):
         V = tk
         self.mic_var, self.out_var, self.mon_var = V.StringVar(), V.StringVar(), V.StringVar()
-        self.vol_music, self.vol_mic = V.DoubleVar(value=100), V.DoubleVar(value=0)
+        self.vol_music, self.vol_mic = V.DoubleVar(value=100), V.DoubleVar(value=100)
         self.vol_mon, self.vol_duck = V.DoubleVar(value=60), V.DoubleVar(value=35)
         self.vol_sfx, self.vol_app = V.DoubleVar(value=90), V.DoubleVar(value=80)
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
-        self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=False), V.BooleanVar(value=True), V.BooleanVar(value=False)
+        self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
         self.shuffle, self.loop = V.BooleanVar(value=False), V.BooleanVar(value=True)
         self.fx_var = V.StringVar(value="Normal")
@@ -192,6 +193,8 @@ class App(tk.Tk):
     def _load_state(self):
         c = self.cfg
         self.playlist = [p for p in c.get("playlist", []) if os.path.exists(p)]
+        self.playlists = {n: [p for p in l if p in self.playlist] for n, l in c.get("playlists", {}).items()}
+        self.view = c.get("view") if c.get("view") in self.playlists else None
         self.sounds = [x for x in c.get("sounds", []) if os.path.exists(x.get("path", ""))]
         self.trims = {k: tuple(v) for k, v in c.get("trims", {}).items()}
         self.profiles = c.get("profiles", {})
@@ -261,7 +264,7 @@ class App(tk.Tk):
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
                    shuffle=self.shuffle.get(), loop=self.loop.get(), hear_beep=self.hear_beep.get(), stable=self.stable.get(),
-                   auto_censor=self.auto_censor.get(),
+                   auto_censor=self.auto_censor.get(), playlists=self.playlists, view=self.view,
                    mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
                                  treble=self.mic_treble.get(), gate=self.mic_gate.get()))
         try:
@@ -521,6 +524,14 @@ class App(tk.Tk):
         self.pb_title.pack(anchor="w", pady=(22, 0))
         self.pb_sub = self.lbl(tx, "", 8, muted=True, bg=T["side"], textvariable=self.status_txt)
         self.pb_sub.pack(anchor="w")
+        ex = tk.Frame(left, bg=T["side"])
+        ex.pack(side="right", padx=(0, 6))
+        for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu)]:
+            b = tk.Label(ex, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15, "bold"), padx=6, cursor="hand2")
+            b.pack(side="left")
+            b.bind("<Button-1>", lambda e, c=cb: c(e))
+            b.bind("<Enter>", lambda e, w=b: w.config(fg=T["fg"]))
+            b.bind("<Leave>", lambda e, w=b: w.config(fg=T["muted"]))
         right = tk.Frame(bar, bg=T["side"])
         right.pack(side="right", fill="y", padx=16)
         rt = tk.Frame(right, bg=T["side"])
@@ -634,26 +645,32 @@ class App(tk.Tk):
         self.btn(sr, "📥 Mehrere", self.batch_dialog).pack(side="left", padx=2)
         self.btn(sr, "+ Dateien", self.add_files).pack(side="left", padx=2)
         self.btn(sr, "+ Ordner", self.add_folder).pack(side="left", padx=2)
-        # Aktionen fuer ausgewaehlten Song
-        act = tk.Frame(page, bg=T["bg"])
-        act.pack(fill="x", pady=(0, 8))
-        for txt, cmd in [("▶ Abspielen", lambda: self.play_index(self.sel) if self.sel >= 0 else None),
-                         ("📝 Songtext", self.lyrics_selected), ("✂ Schneiden", self.cut_song),
-                         ("🧼 Zensieren", self.censor_selected),
-                         ("Jugendfrei ändern", self.toggle_flag), ("Neu prüfen", self.recheck_sel),
-                         ("Entfernen", self.remove_sel)]:
-            self.btn(act, txt, cmd, small=True).pack(side="left", padx=(0, 4))
-        self.count_lbl = self.lbl(act, "", 8, muted=True)
+        # Playlisten-Reiter
+        self.chip_row = tk.Frame(page, bg=T["bg"])
+        self.chip_row.pack(fill="x", pady=(0, 10))
+        # Kopf der aktuellen Ansicht
+        vh = tk.Frame(page, bg=T["bg"])
+        vh.pack(fill="x", pady=(0, 8))
+        self.view_title = self.lbl(vh, "", 14, bold=True)
+        self.view_title.pack(side="left")
+        self.btn(vh, "▶ Alle abspielen", lambda: self.play_view(False), accent=True, small=True).pack(side="left", padx=(14, 4))
+        self.btn(vh, "⇄ Zufällig", lambda: self.play_view(True), small=True).pack(side="left", padx=4)
+        self.view_more = tk.Label(vh, text="⋮", bg=T["bg"], fg=T["muted"], font=(FONT, 14, "bold"), padx=8,
+                                  cursor="hand2")
+        self.view_more.bind("<Button-1>", self._view_menu)
+        self.count_lbl = self.lbl(vh, "", 8, muted=True)
         self.count_lbl.pack(side="right")
+        self.lbl(vh, "Tipp: Rechtsklick oder ⋮ bei einem Song für alle Optionen", 8, muted=True).pack(side="right", padx=12)
         hdr = tk.Frame(page, bg=T["bg"])
         hdr.pack(fill="x", padx=(10, 22))
         self.lbl(hdr, "#", 8, muted=True, width=3).pack(side="left")
         self.lbl(hdr, "TITEL", 8, bold=True, muted=True).pack(side="left", padx=(56, 0))
+        self.lbl(hdr, "    ", 8, muted=True).pack(side="right")
         self.lbl(hdr, "DAUER", 8, bold=True, muted=True).pack(side="right")
         tk.Frame(page, bg=T["card"], height=1).pack(fill="x", pady=(4, 4))
         area, self.song_box = self.scroll_area(page)
         area.pack(fill="both", expand=True)
-        self.song_rows = []
+        self.song_rows = {}
         self._render_songs()
         self._lock_changed(refresh=False)
         self._auto_changed()
@@ -697,27 +714,85 @@ class App(tk.Tk):
             return "… wird geprüft", self.T["muted"]
         return "✓ jugendfrei", self.T["muted"]
 
+    def _visible(self):
+        if self.view and self.view in self.playlists:
+            return [self.playlist.index(p) for p in self.playlists[self.view] if p in self.playlist]
+        return list(range(len(self.playlist)))
+
+    def _render_chips(self):
+        T = self.T
+        for w in self.chip_row.winfo_children():
+            w.destroy()
+        names = [None] + list(self.playlists)
+        for n in names[:9]:
+            on = n == self.view
+            txt = "🎵 Alle Songs" if n is None else f"{n}  ·  {len(self.playlists[n])}"
+            b = tk.Label(self.chip_row, text=txt, bg=T["fg"] if on else T["card"], fg=T["bg"] if on else T["fg"],
+                         font=(FONT, 9, "bold"), padx=14, pady=6, cursor="hand2")
+            b.pack(side="left", padx=(0, 6))
+            b.bind("<Button-1>", lambda e, v=n: self.set_view(v))
+            if n is not None:
+                b.bind("<Button-3>", lambda e, v=n: self._view_menu(e, v))
+        if len(names) > 9:
+            more = tk.Label(self.chip_row, text=f"Mehr ({len(names) - 9}) ▾", bg=T["card"], fg=T["fg"],
+                            font=(FONT, 9, "bold"), padx=14, pady=6, cursor="hand2")
+            more.pack(side="left", padx=(0, 6))
+
+            def pop(e):
+                m = self._menu()
+                for n in names[9:]:
+                    m.add_command(label=f"    {n}  ({len(self.playlists[n])})", command=lambda v=n: self.set_view(v))
+                m.tk_popup(e.x_root, e.y_root)
+            more.bind("<Button-1>", pop)
+        add = tk.Label(self.chip_row, text="＋ Neue Playlist", bg=T["bg"], fg=T["acc"], font=(FONT, 9, "bold"),
+                       padx=10, pady=6, cursor="hand2")
+        add.pack(side="left")
+        add.bind("<Button-1>", lambda e: self.new_playlist())
+
+    def set_view(self, v):
+        self.view = v if v in self.playlists else None
+        self.sel = -1
+        self._render_songs()
+        self._save()
+
     def _render_songs(self):
         T = self.T
         for w in self.song_box.winfo_children():
             w.destroy()
-        self.song_rows = []
-        for i, p in enumerate(self.playlist):
-            self.song_rows.append(self._song_row(i, p))
-        if not self.playlist:
-            self.lbl(self.song_box, "Noch keine Songs – oben einen YouTube-Link oder Namen eingeben oder Dateien hinzufügen.",
-                     10, muted=True).pack(pady=40)
-        n = sum(1 for k in range(len(self.playlist)) if self._is_explicit(k))
-        self.count_lbl.config(text=f"{len(self.playlist)} Songs" + (f" · {n} nicht jugendfrei" if n else ""))
+        self.song_rows = {}
+        self._render_chips()
+        vis = self._visible()
+        for pos, i in enumerate(vis):
+            self.song_rows[i] = self._song_row(i, self.playlist[i], pos + 1)
+        if self.view:
+            self.view_title.config(text="📃 " + self.view)
+            self.view_more.pack(side="left", padx=4)
+        else:
+            self.view_title.config(text="Alle Songs")
+            self.view_more.pack_forget()
+        if not vis:
+            msg = ("Diese Playlist ist leer – bei einem Song auf ⋮ → „Zu Playlist hinzufügen“ klicken."
+                   if self.view else
+                   "Noch keine Songs – oben einen YouTube-Link oder Namen eingeben oder Dateien hinzufügen.")
+            self.lbl(self.song_box, msg, 10, muted=True).pack(pady=40)
+        self._update_count()
 
-    def _song_row(self, i, p):
+    def _update_count(self):
+        vis = self._visible()
+        n = sum(1 for k in vis if self._is_explicit(k))
+        self.count_lbl.config(text=f"{len(vis)} Songs" + (f" · {n} nicht jugendfrei" if n else ""))
+
+    def _song_row(self, i, p, num_txt=None):
         T = self.T
         name = os.path.splitext(os.path.basename(p))[0]
         st, col = self._status_of(p)
         locked = self.lock.get() and self._is_explicit(i)
+        if num_txt is None:
+            vis = self._visible()
+            num_txt = vis.index(i) + 1 if i in vis else i + 1
         row = tk.Frame(self.song_box, bg=T["bg"], padx=10, pady=6, cursor="hand2")
         row.pack(fill="x")
-        num = self.lbl(row, "♫" if i == self.current else str(i + 1), 10, width=3,
+        num = self.lbl(row, "♫" if i == self.current else str(num_txt), 10, width=3,
                        fg=T["acc"] if i == self.current else T["muted"])
         num.pack(side="left")
         img = self.cover_img(p, 44, name)
@@ -731,12 +806,17 @@ class App(tk.Tk):
         t1.pack(anchor="w")
         tr = self.trims.get(p)
         extra = f"   ✂ {tr[0]:.0f}s–{tr[1]:.0f}s" if tr and tr[1] else (f"   ✂ ab {tr[0]:.0f}s" if tr else "")
+        if p in self.upnext:
+            extra += f"   ≡ Warteschlange #{self.upnext.index(p) + 1}"
         t2 = self.lbl(tx, st + extra, 8, fg=col)
         t2.pack(anchor="w")
+        dots = tk.Label(row, text="⋮", bg=T["bg"], fg=T["muted"], font=(FONT, 15, "bold"), padx=10, cursor="hand2")
+        dots.pack(side="right")
+        dots.bind("<Button-1>", lambda e, k=i: self._song_menu(e, k))
         d = self.durs.get(p)
         t3 = self.lbl(row, fmt(d) if d else "", 9, muted=True)
         t3.pack(side="right")
-        widgets = [row, num, cov, tx, t1, t2, t3]
+        widgets = [row, num, cov, tx, t1, t2, t3, dots]
 
         def paint(bg):
             for w in widgets:
@@ -744,26 +824,277 @@ class App(tk.Tk):
                     w.config(bg=bg)
                 except Exception:
                     pass
+            dots.config(fg=T["fg"] if bg != T["bg"] else T["muted"])
         row.paint = paint
-        sel_bg = T["hover"]
         for w in widgets:
-            w.bind("<Button-1>", lambda e, k=i: self._select_song(k))
-            w.bind("<Double-Button-1>", lambda e, k=i: self.play_index(k))
-            w.bind("<Enter>", lambda e, k=i: self.song_rows[k].paint(T["card"]) if k != self.sel else None)
-            w.bind("<Leave>", lambda e, k=i: self.song_rows[k].paint(T["bg"]) if k != self.sel else None)
+            if w is not dots:
+                w.bind("<Button-1>", lambda e, k=i: self._select_song(k))
+                w.bind("<Double-Button-1>", lambda e, k=i: self.play_from_view(k))
+            w.bind("<Button-3>", lambda e, k=i: self._song_menu(e, k))
+            w.bind("<Enter>", lambda e, k=i: self.song_rows[k].paint(T["card"]) if k != self.sel and k in self.song_rows else None)
+            w.bind("<Leave>", lambda e, k=i: self.song_rows[k].paint(T["bg"]) if k != self.sel and k in self.song_rows else None)
         if i == self.sel:
-            paint(sel_bg)
+            paint(T["hover"])
         return row
 
     def _select_song(self, i):
         T = self.T
-        if 0 <= self.sel < len(self.song_rows):
+        if self.sel in self.song_rows:
             self.song_rows[self.sel].paint(T["bg"])
         self.sel = i
-        if 0 <= i < len(self.song_rows):
+        if i in self.song_rows:
             self.song_rows[i].paint(T["hover"])
+        if 0 <= i < len(self.playlist):
             c = self.checks.get(self.playlist[i]) or {}
             self.status_txt.set("Jugendschutz: " + c.get("why", "—"))
+
+    # ───────────── Menüs & Playlisten ─────────────
+    def _menu(self):
+        T = self.T
+        return tk.Menu(self, tearoff=0, bg=T["card"], fg=T["fg"], activebackground=T["acc"],
+                       activeforeground=T["acc_fg"], bd=0, font=(FONT, 10), relief="flat")
+
+    def _song_menu(self, e, i):
+        if not (0 <= i < len(self.playlist)):
+            return
+        self._select_song(i)
+        p = self.playlist[i]
+        expl = self._is_explicit(i)
+        m = self._menu()
+        m.add_command(label="  ▶   Abspielen", command=lambda: self.play_from_view(i))
+        m.add_command(label="  ⏭   Als Nächstes abspielen", command=lambda: self.queue_song(p, front=True))
+        m.add_command(label="  ≡   In die Warteschlange", command=lambda: self.queue_song(p))
+        if p in self.upnext:
+            m.add_command(label="  ⊖   Aus Warteschlange entfernen", command=lambda: self.unqueue(p))
+        m.add_separator()
+        m.add_command(label="  ＋  Zu Playlist hinzufügen …", command=lambda: self.playlist_dialog(p))
+        if self.view and p in self.playlists.get(self.view, []):
+            m.add_command(label=f"  ⊖   Aus „{self.view}“ entfernen", command=lambda: self.remove_from_playlist(p))
+        m.add_separator()
+        m.add_command(label="  📝  Songtext ansehen / zensieren", command=self.lyrics_selected)
+        m.add_command(label="  ✂   Schneiden", command=self.cut_song)
+        m.add_command(label="  🧼  Jetzt zensieren", command=self.censor_selected)
+        m.add_command(label="  ✓   Als jugendfrei markieren" if expl else "  ⚠   Als nicht jugendfrei markieren",
+                      command=self.toggle_flag)
+        m.add_command(label="  🔄  Jugendschutz neu prüfen", command=self.recheck_sel)
+        m.add_separator()
+        m.add_command(label="  📂  Im Ordner anzeigen", command=lambda: self.show_in_folder(p))
+        m.add_command(label="  🗑   Aus CleanVC entfernen", command=self.remove_sel)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _view_menu(self, e, name=None):
+        name = name or self.view
+        if not name:
+            return
+        m = self._menu()
+        m.add_command(label="  ▶   Abspielen", command=lambda: (self.set_view(name), self.play_view(False)))
+        m.add_command(label="  ⇄   Zufällig abspielen", command=lambda: (self.set_view(name), self.play_view(True)))
+        m.add_separator()
+        m.add_command(label="  ✎   Umbenennen …", command=lambda: self.rename_playlist(name))
+        m.add_command(label="  🗑   Playlist löschen", command=lambda: self.delete_playlist(name))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def new_playlist(self, add_path=None):
+        n = simpledialog.askstring(APP, "Name der neuen Playlist:", parent=self)
+        n = (n or "").strip()[:40]
+        if not n:
+            return None
+        if n in self.playlists:
+            messagebox.showinfo(APP, f"Die Playlist „{n}“ gibt es schon.")
+            return None
+        self.playlists[n] = [add_path] if add_path else []
+        self._save()
+        self._render_songs()
+        self.status_txt.set(f"📃 Playlist „{n}“ erstellt")
+        return n
+
+    def rename_playlist(self, old):
+        n = simpledialog.askstring(APP, "Neuer Name:", initialvalue=old, parent=self)
+        n = (n or "").strip()[:40]
+        if not n or n == old:
+            return
+        if n in self.playlists:
+            messagebox.showinfo(APP, f"Die Playlist „{n}“ gibt es schon.")
+            return
+        self.playlists = {(n if k == old else k): v for k, v in self.playlists.items()}
+        if self.view == old:
+            self.view = n
+        self._save()
+        self._render_songs()
+
+    def delete_playlist(self, name):
+        if not messagebox.askyesno(APP, f"Playlist „{name}“ löschen?\n\nDie Songs selbst bleiben in CleanVC."):
+            return
+        self.playlists.pop(name, None)
+        if self.view == name:
+            self.view = None
+        self._save()
+        self._render_songs()
+
+    def remove_from_playlist(self, p, name=None):
+        name = name or self.view
+        if name in self.playlists and p in self.playlists[name]:
+            self.playlists[name].remove(p)
+            self._save()
+            self._render_songs()
+
+    def toggle_in_playlist(self, p, name):
+        l = self.playlists.setdefault(name, [])
+        if p in l:
+            l.remove(p)
+            self.status_txt.set(f"Aus „{name}“ entfernt")
+        else:
+            l.append(p)
+            self.status_txt.set(f"✔ Zu „{name}“ hinzugefügt")
+        self._save()
+        self._render_songs()
+
+    def playlist_dialog(self, p):
+        T = self.T
+        w = tk.Toplevel(self)
+        w.title("Zu Playlist hinzufügen")
+        w.configure(bg=T["panel"])
+        w.transient(self)
+        w.resizable(False, False)
+        w.geometry(f"+{self.winfo_rootx() + 380}+{self.winfo_rooty() + 120}")
+        head = tk.Frame(w, bg=T["panel"])
+        head.pack(fill="x", padx=20, pady=(16, 4))
+        self.lbl(head, "Zu Playlist hinzufügen", 15, bold=True, bg=T["panel"]).pack(side="left")
+        x = tk.Label(head, text="✕", bg=T["panel"], fg=T["fg"], font=(FONT, 13), cursor="hand2")
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: w.destroy())
+        name = os.path.splitext(os.path.basename(p))[0]
+        self.lbl(w, name[:55], 9, muted=True, bg=T["panel"]).pack(anchor="w", padx=20, pady=(0, 10))
+        tk.Frame(w, bg=T["card"], height=1).pack(fill="x")
+        box = tk.Frame(w, bg=T["panel"])
+        box.pack(fill="x", padx=12, pady=8)
+
+        def mosaic(paths):
+            key = ("mosaic", tuple(paths[:4]))
+            if key in self.imgs:
+                return self.imgs[key]
+            try:
+                from PIL import Image, ImageTk
+                im = Image.new("RGB", (48, 48), T["card"])
+                for k, q in enumerate(paths[:4]):
+                    f = core._cover_file(q)
+                    sz = (24, 24) if len(paths) > 1 else (48, 48)
+                    if f and os.path.exists(f):
+                        t = Image.open(f).convert("RGB").resize(sz)
+                    else:
+                        t = Image.new("RGB", sz, tile_color(os.path.basename(q)))
+                    im.paste(t, ((k % 2) * 24, (k // 2) * 24) if len(paths) > 1 else (0, 0))
+                ph = ImageTk.PhotoImage(im)
+                self.imgs[key] = ph
+                return ph
+            except Exception:
+                return None
+
+        def fill():
+            for c in box.winfo_children():
+                c.destroy()
+            if not self.playlists:
+                self.lbl(box, "Noch keine Playlist – erstelle unten eine.", 9, muted=True, bg=T["panel"]).pack(pady=14, padx=10)
+            for n, l in self.playlists.items():
+                inside = p in l
+                r = tk.Frame(box, bg=T["panel"], cursor="hand2", padx=8, pady=5)
+                r.pack(fill="x")
+                img = mosaic(l)
+                c = tk.Label(r, bg=T["card"], image=img, width=48, height=48) if img else \
+                    tk.Label(r, text="♪", bg=tile_color(n), fg="white", width=5, height=2)
+                c.image = img
+                c.pack(side="left")
+                tt = tk.Frame(r, bg=T["panel"])
+                tt.pack(side="left", padx=12, fill="x", expand=True)
+                a = self.lbl(tt, n, 10, bold=True, bg=T["panel"])
+                a.pack(anchor="w")
+                b = self.lbl(tt, f"{len(l)} Titel", 8, muted=True, bg=T["panel"])
+                b.pack(anchor="w")
+                ck = tk.Label(r, text="✔" if inside else "", bg=T["panel"], fg=T["acc"], font=(FONT, 13, "bold"), width=2)
+                ck.pack(side="right")
+                for ww in (r, c, tt, a, b, ck):
+                    ww.bind("<Button-1>", lambda e, nn=n: (self.toggle_in_playlist(p, nn), fill()))
+                    ww.bind("<Enter>", lambda e, rr=r, ws=(r, tt, a, b, ck): [x_.config(bg=T["card"]) for x_ in ws])
+                    ww.bind("<Leave>", lambda e, rr=r, ws=(r, tt, a, b, ck): [x_.config(bg=T["panel"]) for x_ in ws])
+
+        fill()
+        tk.Frame(w, bg=T["card"], height=1).pack(fill="x")
+        bot = tk.Frame(w, bg=T["panel"])
+        bot.pack(fill="x", padx=16, pady=12)
+
+        def create():
+            n = self.new_playlist(add_path=p)
+            if n:
+                fill()
+        self.btn(bot, "＋  Neue Playlist", create, bg=T["fg"]).pack(side="right")
+        try:
+            bot.winfo_children()[-1].config(fg=T["bg"])
+        except Exception:
+            pass
+        w.minsize(380, 0)
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.focus_set()
+
+    def queue_song(self, p, front=False):
+        if p in self.upnext:
+            self.upnext.remove(p)
+        if front:
+            self.upnext.insert(0, p)
+            self.status_txt.set("⏭ Wird als Nächstes gespielt")
+        else:
+            self.upnext.append(p)
+            self.status_txt.set(f"≡ In der Warteschlange (Platz {len(self.upnext)})")
+        self._render_songs()
+        self._preload_next()
+
+    def unqueue(self, p):
+        if p in self.upnext:
+            self.upnext.remove(p)
+            self._render_songs()
+
+    def _queue_menu(self, e):
+        m = self._menu()
+        if not self.upnext:
+            m.add_command(label="  Warteschlange ist leer", state="disabled")
+            m.add_command(label="  (⋮ bei einem Song → „Als Nächstes abspielen“)", state="disabled")
+        else:
+            m.add_command(label="  ALS NÄCHSTES", state="disabled")
+            for k, p in enumerate(self.upnext[:15]):
+                nm = os.path.splitext(os.path.basename(p))[0][:45]
+                m.add_command(label=f"  {k + 1}.  {nm}", command=lambda q=p: self.unqueue(q))
+            m.add_separator()
+            m.add_command(label="  (anklicken = entfernen)", state="disabled")
+            m.add_command(label="  🗑  Warteschlange leeren", command=lambda: (self.upnext.clear(), self._render_songs()))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _current_menu(self, e):
+        if 0 <= self.current < len(self.playlist):
+            self._song_menu(e, self.current)
+
+    def show_in_folder(self, p):
+        try:
+            import subprocess
+            if os.name == "nt":
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+            else:
+                subprocess.Popen(["xdg-open", os.path.dirname(p)])
+        except Exception as ex:
+            messagebox.showerror(APP, str(ex))
+
+    def play_from_view(self, i):
+        self.play_ctx = [self.playlist[k] for k in self._visible()]
+        self.play_index(i)
+
+    def play_view(self, shuffle):
+        vis = [k for k in self._visible() if not (self.lock.get() and self._is_explicit(k))]
+        if not vis:
+            vis = self._visible()
+        if not vis:
+            return
+        self.shuffle.set(shuffle)
+        self._refresh_mode_btns()
+        self.play_ctx = [self.playlist[k] for k in self._visible()]
+        self.play_index(random.choice(vis) if shuffle else vis[0])
 
     def _auto_changed(self):
         T = self.T
@@ -1358,6 +1689,7 @@ class App(tk.Tk):
     def _apply_profile(self, name):
         pr = dict(self.PROFILE_DEFAULTS[name])
         pr.update(self.profiles.get(name, {}))
+        pr["mic_vol"], pr["mic_on"] = 100, True     # Mikro immer an und auf 100 %
         self.vol_music.set(pr["music"])
         self.player.volume = pr["music"] / 100
         self.music_vol_lbl.config(text=f"{int(pr['music'])}%")
@@ -1426,8 +1758,10 @@ class App(tk.Tk):
                 found += [os.path.join(r, n) for n in sorted(names) if n.lower().endswith(AUDIO_EXT)]
             self._add(found)
 
-    def _add(self, paths, at=None):
+    def _add(self, paths, at=None, to_view=True):
         for p in paths:
+            if to_view and self.view in self.playlists and p not in self.playlists[self.view]:
+                self.playlists[self.view].append(p)
             if p in self.playlist:
                 continue
             if at is None:
@@ -1444,6 +1778,12 @@ class App(tk.Tk):
     def remove_sel(self):
         i = self.sel
         if 0 <= i < len(self.playlist):
+            p = self.playlist[i]
+            for l in self.playlists.values():
+                while p in l:
+                    l.remove(p)
+            if p in self.upnext:
+                self.upnext.remove(p)
             del self.playlist[i]
             if i == self.current:
                 self.current = -1
@@ -1451,6 +1791,7 @@ class App(tk.Tk):
                 self.current -= 1
             self.sel = -1
             self._render_songs()
+            self._save()
 
     def play_index(self, i, ask=True):
         if not (0 <= i < len(self.playlist)):
@@ -1483,11 +1824,10 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
         self._update_playerbar_info()
         for k in {old, i}:
-            if 0 <= k < len(self.song_rows):
-                self._rerow(k)
+            self._rerow(k)
 
     def _rerow(self, k):
-        if not (0 <= k < len(self.song_rows)):
+        if k not in self.song_rows or not (0 <= k < len(self.playlist)):
             return
         old = self.song_rows[k]
         new = self._song_row(k, self.playlist[k])
@@ -1496,13 +1836,44 @@ class App(tk.Tk):
         old.destroy()
         self.song_rows[k] = new
 
-    def _peek_next(self, i):
-        if self.shuffle.get() or not self.playlist:
+    def _ctx_indices(self):
+        if self.play_ctx:
+            idx = [self.playlist.index(p) for p in self.play_ctx if p in self.playlist]
+            if idx:
+                return idx
+        return list(range(len(self.playlist)))
+
+    def _next_index(self, auto, peek=False):
+        ok = lambda k: not (self.lock.get() and self._is_explicit(k))
+        while self.upnext:
+            p = self.upnext[0]
+            if p in self.playlist and ok(self.playlist.index(p)):
+                if not peek:
+                    self.upnext.pop(0)
+                return self.playlist.index(p)
+            self.upnext.pop(0)
+        order = self._ctx_indices()
+        cands = [k for k in order if ok(k)]
+        if not cands:
             return None
-        for k in list(range(i + 1, len(self.playlist))) + list(range(0, i)):
-            if not (self.lock.get() and self._is_explicit(k)):
-                return self.playlist[k]
-        return None
+        if self.shuffle.get() and len(cands) > 1:
+            return None if peek else random.choice([k for k in cands if k != self.current])
+        pos = order.index(self.current) if self.current in order else -1
+        after = [k for k in order[pos + 1:] if ok(k)]
+        if after:
+            return after[0]
+        if auto and not self.loop.get():
+            return None
+        return cands[0]
+
+    def _peek_next(self, i):
+        k = self._next_index(True, peek=True)
+        return self.playlist[k] if k is not None else None
+
+    def _preload_next(self):
+        nxt = self._peek_next(self.current)
+        if nxt:
+            threading.Thread(target=lambda: self.player.preload(nxt), daemon=True).start()
 
     def play_pause(self):
         if self.player.data is None:
@@ -1511,26 +1882,23 @@ class App(tk.Tk):
         self.player.playing = not self.player.playing
 
     def next_track(self, auto):
-        cands = [k for k in range(len(self.playlist)) if not (self.lock.get() and self._is_explicit(k))]
-        if not cands:
+        had_q = bool(self.upnext)
+        i = self._next_index(auto)
+        if i is None:
             return
-        if self.shuffle.get() and len(cands) > 1:
-            i = random.choice([k for k in cands if k != self.current])
-        else:
-            after = [k for k in cands if k > self.current]
-            if after:
-                i = after[0]
-            elif auto and not self.loop.get():
-                return
-            else:
-                i = cands[0]
         self.play_index(i, ask=not auto)
+        if had_q:
+            self._render_songs()
 
     def prev_track(self):
         if self.player.length and self.player.pos > SR * 3:
             self.player.seek(0)
-        elif self.playlist:
-            self.play_index((self.current - 1) % len(self.playlist))
+            return
+        order = self._ctx_indices()
+        if not order:
+            return
+        pos = order.index(self.current) if self.current in order else 0
+        self.play_index(order[(pos - 1) % len(order)])
 
     def _seek_click(self, e):
         w = max(1, self.prog.winfo_width())
@@ -2021,8 +2389,7 @@ class App(tk.Tk):
                     if self.lock.get() and res.get("flag") is True and k == self.current and self.player.playing:
                         self.player.playing = False
                         self.status_txt.set("🔒 Gestoppt – nicht jugendfrei: " + res.get("why", ""))
-            n = sum(1 for k in range(len(self.playlist)) if self._is_explicit(k))
-            self.count_lbl.config(text=f"{len(self.playlist)} Songs" + (f" · {n} nicht jugendfrei" if n else ""))
+            self._update_count()
             self._maybe_auto_censor(path)
         elif cmd == "cover":
             self.imgs = {k: v for k, v in self.imgs.items() if k[0] != arg}
@@ -2074,7 +2441,7 @@ class App(tk.Tk):
             except Exception:
                 pass
             pos = self.playlist.index(src) + 1 if src in self.playlist else None
-            self._add([out], at=pos)
+            self._add([out], at=pos, to_view=False)
             self.status_txt.set(f"🧼 Fertig: {n} Wörter ersetzt – die zensierte Version steht direkt unter dem Original")
         elif cmd == "censor_none":
             self.censoring.discard(arg)

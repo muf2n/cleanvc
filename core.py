@@ -34,7 +34,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.4.2"
+VERSION = "2.5.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512

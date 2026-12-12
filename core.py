@@ -23,7 +23,33 @@ import threading
 import numpy as np
 
 import soundfile as sf
-from scipy import signal
+class _LazySignal:
+    """scipy.signal erst laden, wenn es wirklich gebraucht wird (spart ~1-3 s beim Start)."""
+    _mod = None
+
+    def __getattr__(self, name):
+        if _LazySignal._mod is None:
+            from scipy import signal as _s
+            _LazySignal._mod = _s
+        return getattr(_LazySignal._mod, name)
+
+
+signal = _LazySignal()
+
+
+def warm_up():
+    """Schwere Pakete im Hintergrund vorladen, waehrend das Fenster schon offen ist."""
+    try:
+        signal.lfilter
+    except Exception:
+        pass
+
+
+# vorberechnete Butterworth-Filter fuer 48 kHz (statt scipy beim Start)
+_BP_400_3200 = ([0.026495667765663308, 0.0, -0.052991335531326615, 0.0, 0.026495667765663308],
+                [1.0, -3.451039598626279, 4.50706401584707, -2.6513004961930093, 0.5956541945905183])
+_HP_85 = ([0.9921632629235807, -1.9843265258471614, 0.9921632629235807], [1.0, -1.9842651104561944, 0.9843879412381293])
+_HP_90 = ([0.991704195577231, -1.983408391154462, 0.991704195577231], [1.0, -1.9833395695993392, 0.9834772127095841])
 try:
     import sounddevice as sd
 except Exception:  # z. B. ohne Soundkarte
@@ -34,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -353,7 +379,7 @@ class VoiceFX:
         self.effect = "Normal"
         self.ps = PitchShifter()
         self.rob_t = 0.0
-        b, a = signal.butter(2, [400, 3200], btype="band", fs=SR)
+        b, a = (np.array(v) for v in _BP_400_3200)
         self.rb, self.ra = b, a
         self.rzi = np.zeros(max(len(a), len(b)) - 1)
         self.ebuf = np.zeros(SR * 2, np.float32)
@@ -516,7 +542,7 @@ class Player:
         self.volume = 0.8
         self.voice_opt = True
         self.end_at = 0  # Sample, an dem der Song endet (0 = bis zum Schluss)
-        self.hb, self.ha = signal.butter(2, 85, btype="high", fs=SR)
+        self.hb, self.ha = (np.array(v) for v in _HP_85)
         self.zi = np.zeros((2, 2))
 
         self.alt = None       # Original-Spur (nur fuer deine Kopfhoerer, wenn ein zensierter Song laeuft)
@@ -687,7 +713,7 @@ class MicProcessor:
         self.treble = 0.0        # dB
         self.gate = 0.0          # 0 = aus, sonst Schwelle 0..1 (Anteil)
         self.autolevel = False
-        self._hb, self._ha = signal.butter(2, 90, btype="high", fs=SR)
+        self._hb, self._ha = (np.array(v) for v in _HP_90)
         self._hz = np.zeros(2)
         self._eq = {}
         self._genv = 0.0

@@ -160,7 +160,9 @@ class App(tk.Tk):
                 pass
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(100, self._poll)
-        self.after(700, self._autostart)
+        self._warm = threading.Thread(target=core.warm_up, daemon=True)
+        self.after(30, self._warm.start)
+        self.after(200, self._autostart)
         self.after(3000, lambda: self.check_updates(silent=True))
 
     # ═════════════════════════════ Zustand ═════════════════════════════
@@ -1723,6 +1725,9 @@ class App(tk.Tk):
         return None
 
     def _autostart(self):
+        if getattr(self, "_warm", None) and self._warm.is_alive():
+            self.after(150, self._autostart)      # warten, bis scipy im Hintergrund geladen ist
+            return
         if sd and not self.engine.running and self._dev_index(self.out_var.get(), self.outs) is not None:
             self.toggle_engine(quiet=True)
 

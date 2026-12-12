@@ -1,9 +1,9 @@
 {
- "version": "2.5.0",
- "notes": "Eigene Playlisten, ⋮-Menü und Rechtsklick bei jedem Song, Warteschlange (Als Nächstes abspielen), Mikro immer an auf 100 %.",
+ "version": "2.5.1",
+ "notes": "App öffnet viel schneller. Dazu: eigene Playlisten, ⋮-Menü bei jedem Song, Warteschlange, Mikro immer an auf 100 %.",
  "files": {
-  "core.py": "ad905adb84155fac492857cd073fba4c66e2439c9d5d504e345032511f8c1664",
-  "cleanvc.py": "c48de4e3c7a0db39043df870dbe566b59ca0306551320f5e62a8fa490de131fa",
+  "core.py": "f984c26f93f46a0c3d32d3f3cbb51fe96246f27cf908fdf4bf45bd0bc1c59028",
+  "cleanvc.py": "4bb182a5b1b695fd2150dc922f12c114ad25178cf436e0f28dcdedba2d89fc28",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }
 }

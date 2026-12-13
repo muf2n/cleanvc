@@ -1,9 +1,9 @@
 {
- "version": "2.8.0",
- "notes": "Neu: Eigenes Mikro live zensieren (wenn du ein Schimpfwort sagst, wird es überpiept). Schnell-Modus mit weniger Verzögerung.",
+ "version": "2.8.1",
+ "notes": "Mikro-Zensur: Piepton deckt das ganze Wort ab + Anzeige, wenn Wörter zu spät erkannt werden.",
  "files": {
-  "core.py": "54f081bcb92d841321509d197abb3445b9b0d07cd7ba18b78dba5766f3a9c732",
-  "cleanvc.py": "5cb6a643da642f84b96553f7864a1ffa8451ead7c9394d809472c036c07059be",
+  "core.py": "69ea17f9a939ff426fd9c5bb7e5f7f49bf6786a33181f2d7b9fdfd5b4cc7ea9d",
+  "cleanvc.py": "41d6fad2b542e378b8e1614f1faa4c21f7bd21df99813934139acc3c6ec11969",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }
 }

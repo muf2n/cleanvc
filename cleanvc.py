@@ -1648,7 +1648,7 @@ class App(tk.Tk):
     def _lc_speed_changed(self):
         fast = self.lc_speed.get() == "fast"
         self.lc_delay.set(3 if fast else 5)
-        self.lc_mic_delay.set(1.5 if fast else 2)
+        self.lc_mic_delay.set(2 if fast else 2.5)
         self._sync_lc()
         for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
             if ring.enabled:               # mit dem anderen Modell neu starten
@@ -2615,7 +2615,7 @@ class App(tk.Tk):
                         txt = "Live-Zensur: " + ring.status + (f" · {ring.count} Wörter überpiept" if ring.count else "")
                         if ring.filling:
                             txt = "Live-Zensur startet – Ton kommt in ein paar Sekunden …"
-                        lb.config(text=txt, fg=ORANGE if (ring.slow or "Fehler" in ring.status) else GREEN)
+                        lb.config(text=txt, fg=ORANGE if (ring.slow or ring.late or "Fehler" in ring.status) else GREEN)
                     elif lb is not None and lb.winfo_exists():
                         lb.config(text="" if w == "mic" else
                                   "Schimpfwörter werden live überpiept (Roblox hört alles ~5 s später, du nicht).",

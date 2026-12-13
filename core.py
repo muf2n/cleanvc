@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.8.0"
+VERSION = "2.8.1"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -346,8 +346,9 @@ class LiveCensor:
     HOT = ("fuck", "fucking", "shit", "bitch", "nigga", "motherfucker", "dick", "pussy", "ass",
            "Scheiße", "Fotze", "Hurensohn", "Wichser", "Schlampe", "Fick")
 
-    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003):
+    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2)):
         self.model_name, self.win_s, self.step_s, self.gate = model, win, step, gate
+        self.pad_pre, self.pad_post = pad      # Sicherheitsabstand um das Wort (Zeitstempel sind nicht exakt)
         self.size = SR * seconds
         self.buf = np.zeros((self.size, 2), np.float32)
         self.wabs = 0
@@ -361,6 +362,7 @@ class LiveCensor:
         self.sound = None             # eigener Zensur-Sound (mono, 48 kHz)
         self.status = "aus"
         self.count = 0
+        self.late = 0                 # Woerter, die (teilweise) zu spaet erkannt wurden
         self.slow = False
         self._thread = None
 
@@ -479,21 +481,27 @@ class LiveCensor:
             new = []
             for w in words:
                 if BAD_RE.search(w.word.strip()):
-                    a = start_abs + int((w.start - 0.08) * SR)
-                    b = start_abs + int((w.end + 0.10) * SR)
+                    a = start_abs + int((w.start - self.pad_pre) * SR)
+                    b = start_abs + int((w.end + self.pad_post) * SR)
                     new.append((a, b))
             if new:
                 with self.lock:
                     for a, b in new:
                         if b <= self.rabs:
+                            self.late += 1
                             continue          # zu spaet erkannt (schon gespielt)
+                        if a < self.rabs:
+                            self.late += 1    # Anfang schon gespielt -> nur Rest wird ueberpiept
                         dup = any(a < c1 and b > c0 for c0, c1 in self.cuts)
                         self.cuts = [(min(a, c0), max(b, c1)) if (a < c1 and b > c0) else (c0, c1)
                                      for c0, c1 in self.cuts]
                         if not dup:
                             self.cuts.append((a, b))
                             self.count += 1
-            self.status = ("aktiv – PC zu langsam, manche Wörter rutschen durch" if self.slow else "aktiv")
+            if self.late:
+                self.status = f"aktiv – {self.late}× zu spät erkannt → Verzögerung etwas erhöhen"
+            else:
+                self.status = ("aktiv – PC zu langsam, manche Wörter rutschen durch" if self.slow else "aktiv")
 
 
 class PitchShifter:
@@ -943,7 +951,7 @@ class Engine:
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
-        self.mic_lc = LiveCensor(seconds=20, model="base", win=3.0, step=0.4, gate=0.01)  # eigenes Mikro
+        self.mic_lc = LiveCensor(seconds=20, model="base", win=3.0, step=0.4, gate=0.01, pad=(0.35, 0.35))  # eigenes Mikro
         self.mic_lc.delay = 2.0
         self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0

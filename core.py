@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -799,6 +799,8 @@ class MusicEQ:
 
 
 class Player:
+    normalize = True      # alle Songs gleich laut
+
     def __init__(self):
         self.lock = threading.Lock()
         self.data = None
@@ -829,8 +831,17 @@ class Player:
         if raw.shape[1] == 1:
             raw = np.repeat(raw, 2, axis=1)
         raw = raw[:, :2]
-        rms = float(np.sqrt(np.mean(raw ** 2))) + 1e-9
-        raw *= min(0.16 / rms, 4.0)  # alle Songs gleich laut
+        if Player.normalize:
+            # Lautstaerke angleichen: Lautheit ueber die lauteren Stellen messen (leise Intros zaehlen nicht)
+            mono = raw.mean(axis=1)
+            blk = max(1, sr // 10)
+            n = len(mono) // blk
+            if n > 10:
+                e = np.sqrt(np.mean(mono[:n * blk].reshape(n, blk) ** 2, axis=1))
+                loud = float(np.sqrt(np.mean(np.sort(e)[n // 3:] ** 2))) + 1e-9
+            else:
+                loud = float(np.sqrt(np.mean(mono ** 2))) + 1e-9
+            raw *= min(0.17 / loud, 4.0)
         return raw, sr
 
     @staticmethod

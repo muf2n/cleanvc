@@ -46,6 +46,8 @@ except Exception:
 # ───────────────────────────── Designs ─────────────────────────────
 
 THEMES = {
+    "Schlicht": dict(bg="#121212", side="#0a0a0a", panel="#1a1a1a", card="#242424", hover="#2e2e2e",
+                     fg="#f2f2f2", muted="#a0a0a0", acc="#1db954", acc_fg="#000000"),
     "Midnight": dict(bg="#0d0f17", side="#080a10", panel="#151826", card="#1e2234", hover="#272c42",
                      fg="#eef0ff", muted="#8d93b5", acc="#8b5cf6", acc_fg="#ffffff", acc2="#22d3ee"),
     "Sunset": dict(bg="#140d12", side="#0c0709", panel="#1f141b", card="#2a1b24", hover="#36222e",
@@ -287,7 +289,7 @@ class OverlayManager:
     """Overlay wie bei Discord: Widgets ueber dem Spiel. Strg+Shift+O = Bearbeiten-Modus
     (verschieben, anpinnen, ausblenden). Angepinnte Widgets bleiben sichtbar und lassen Klicks durch."""
 
-    BG = "#0f1118"
+    BG = "#161616"
 
     def __init__(self, app):
         self.app = app
@@ -474,10 +476,10 @@ class OverlayManager:
             b = tk.Toplevel(app)
             b.overrideredirect(True)
             b.attributes("-topmost", True)
-            b.configure(bg="#0f1118")
-            fr = tk.Frame(b, bg="#0f1118", padx=12, pady=8)
+            b.configure(bg="#161616")
+            fr = tk.Frame(b, bg="#161616", padx=12, pady=8)
             fr.pack()
-            tk.Label(fr, text="Overlay bearbeiten", bg="#0f1118", fg="#ffffff", font=(FONT, 10, "bold")).pack(side="left", padx=(0, 12))
+            tk.Label(fr, text="Overlay bearbeiten", bg="#161616", fg="#ffffff", font=(FONT, 10, "bold")).pack(side="left", padx=(0, 12))
             for k, title in App.OV_WIDGETS:
                 on_ = self.state[k]["show"]
                 lb = tk.Label(fr, text=title, bg=T["acc"] if on_ else "#2a2d3a", fg="#ffffff", font=(FONT, 9, "bold"),
@@ -488,7 +490,7 @@ class OverlayManager:
                             cursor="hand2")
             done.pack(side="left", padx=(12, 0))
             done.bind("<Button-1>", lambda e: self.set_edit(False))
-            tk.Label(fr, text="Strg+Shift+O", bg="#0f1118", fg="#8d93b5", font=(FONT, 8)).pack(side="left", padx=(10, 0))
+            tk.Label(fr, text="Strg+Shift+O", bg="#161616", fg="#8d93b5", font=(FONT, 8)).pack(side="left", padx=(10, 0))
             b.update_idletasks()
             b.geometry(f"+{(app.winfo_screenwidth() - b.winfo_reqwidth()) // 2}+18")
             self.bar = b
@@ -683,6 +685,9 @@ class App(tk.Tk):
         self.spot_var = V.StringVar()
         self.game_detect, self.game_auto = V.BooleanVar(value=True), V.BooleanVar(value=True)
         self.game = None
+        self.norm = V.BooleanVar(value=True)
+        self.sleep_at = None          # Zeitpunkt (time.time()) fuer den Sleep-Timer
+        self.sleep_after_song = False
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -693,7 +698,7 @@ class App(tk.Tk):
         self.cen_mode = V.StringVar(value="beep")          # beep | sound | silence
         self.cen_freq, self.cen_vol = V.DoubleVar(value=1000), V.DoubleVar(value=50)
         self.cen_sound = V.StringVar(value="")
-        self.theme_name = V.StringVar(value="Midnight")
+        self.theme_name = V.StringVar(value="Schlicht")
         self.accent = ""
         self.app_sel = V.StringVar(value="")
         self.status_txt = V.StringVar(value="")
@@ -719,11 +724,11 @@ class App(tk.Tk):
                          ("cen_sound", self.cen_sound), ("theme", self.theme_name), ("target", self.target)]:
             if key in c:
                 var.set(c[key])
-        migrate = not c.get("ui3")
-        if migrate:                       # neues Design: einmalig auf "Midnight" umstellen
-            self.theme_name.set("Midnight")
+        migrate = not c.get("ui4")
+        if migrate:                       # schlichtes Design: einmalig auf "Schlicht" umstellen
+            self.theme_name.set("Schlicht")
         if self.theme_name.get() not in THEMES:
-            self.theme_name.set("Midnight")
+            self.theme_name.set("Schlicht")
         self.accent = "" if migrate else c.get("accent", "")
         self.hear_beep.set(c.get("hear_beep", True))
         self.stable.set(c.get("stable", True))
@@ -764,7 +769,8 @@ class App(tk.Tk):
             self.profiles["roblox"] = dict(music=c.get("music", 100), boost=2 if b is True else int(b or 0),
                                            vopt=True, lock=c.get("roblox_mode", True), duck=True,
                                            mic_vol=c.get("mic_vol", 0), mic_on=c.get("mic_on", False))
-        self.fx.set(self.fx_var.get())
+        self.fx_var.set("Normal")         # kein Voicechanger mehr – Stimme bleibt unveraendert
+        self.fx.set("Normal")
         self.engine.sfx.volume = self.vol_sfx.get() / 100
         self.engine.app_vol = self.vol_app.get() / 100
         self.engine.dc_vol = self.vol_dc.get() / 100
@@ -789,6 +795,9 @@ class App(tk.Tk):
         self.overlay_pos = c.get("overlay_pos", None)
         self.game_detect.set(c.get("game_detect", True))
         self.game_auto.set(c.get("game_auto", True))
+        self.norm.set(c.get("normalize", True))
+        core.Player.normalize = self.norm.get()
+        self.stats = c.get("stats", {})
         self._apply_eq()
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
@@ -796,10 +805,10 @@ class App(tk.Tk):
     def _save(self):
         prof = dict(self.profiles)
         prof[self.target.get()] = self._collect_profile()
-        cfg = dict(ui3=True, mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
+        cfg = dict(ui3=True, ui4=True, mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
-                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), game_auto=self.game_auto.get(),
+                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -894,52 +903,17 @@ class App(tk.Tk):
         return f
 
     def header(self, page, title, subtitle="", icon="♪"):
-        """Seitenkopf mit Farbverlauf. Gibt einen rechten Frame fuer Knoepfe zurueck."""
+        """Schlichter Seitenkopf: grosser Titel, kurzer Untertitel, rechts Platz fuer Knoepfe."""
         T = self.T
-        h = 118 if subtitle else 96
-        cv = tk.Canvas(page, height=h, bg=T["bg"], highlightthickness=0, bd=0)
-        cv.pack(fill="x", pady=(0, 14))
-        right = tk.Frame(cv, bg=T["bg"])
-
-        def draw(e=None):
-            w = max(200, cv.winfo_width())
-            cv.delete("g")
-            key = ("hdr", w, h, T["acc"], T.get("acc2", T["acc"]), T["bg"])
-            img = self.imgs.get(key)
-            if img is None and Image is not None:
-                a, b = T["acc"], T.get("acc2", _mix(T["acc"], "#ffffff", 0.3))
-                im = Image.new("RGB", (w, h), T["bg"])
-                px = im.load()
-                ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
-                cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
-                cg = [int(T["panel"][i:i + 2], 16) for i in (1, 3, 5)]
-                for x in range(w):
-                    t = x / w
-                    col = [ca[k] + (cb[k] - ca[k]) * t for k in range(3)]
-                    for y in range(h):
-                        f = 0.55 * (1 - t) ** 1.4 * (1 - 0.35 * y / h)
-                        px[x, y] = tuple(int(cg[k] + (col[k] - cg[k]) * f) for k in range(3))
-                mask = Image.new("L", (w, h), 0)
-                ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=22, fill=255)
-                bgc = Image.new("RGB", (w, h), tuple(int(T["bg"][i:i + 2], 16) for i in (1, 3, 5)))
-                bgc.paste(im, (0, 0), mask)
-                img = ImageTk.PhotoImage(bgc)
-                self.imgs[key] = img
-            if img is not None:
-                cv.create_image(0, 0, image=img, anchor="nw", tags="g")
-            cv.create_oval(22, h / 2 - 26, 74, h / 2 + 26, fill=_mix(T["acc"], "#000000", 0.15), outline="", tags="g")
-            cv.create_text(48, h / 2, text=icon, fill="#ffffff", font=(FONT, 20, "bold"), tags="g")
-            cv.create_text(92, h / 2 - (12 if subtitle else 0), text=title, fill="#ffffff", anchor="w",
-                           font=(FONT_H, 24, "bold"), tags="g")
-            if subtitle:
-                cv.create_text(93, h / 2 + 20, text=subtitle, fill=_mix("#ffffff", T["muted"], 0.4), anchor="w",
-                               font=(FONT, 9), tags="g", width=max(200, w - 480))
-            cv.tag_lower("g")
-            cv.coords(rw, w - 20, h / 2)
-            right.configure(bg=_mix(T["panel"], T.get("acc2", T["acc"]), 0.10))
-        rw = cv.create_window(0, 0, window=right, anchor="e")
-        cv.bind("<Configure>", draw)
-        right.configure(bg=T["bg"])
+        top = tk.Frame(page, bg=T["bg"])
+        top.pack(fill="x", pady=(4, 16))
+        right = tk.Frame(top, bg=T["bg"])
+        right.pack(side="right", anchor="n", pady=(8, 0))
+        left = tk.Frame(top, bg=T["bg"])
+        left.pack(side="left", fill="x", expand=True)
+        self.lbl(left, title, 24, bold=True).pack(anchor="w")
+        if subtitle:
+            self.lbl(left, subtitle, 9, muted=True, wraplength=640, justify="left").pack(anchor="w", pady=(2, 0))
         return right
 
     def toggle(self, parent, text, var, cmd=None):
@@ -1077,8 +1051,8 @@ class App(tk.Tk):
         for n, b in self.nav.items():
             on = n == name
             b.kind = "nav"
-            b._bgcol = _mix(T["acc"], T["side"], 0.72) if on else None
-            b._fg = "#ffffff" if on else T["muted"]
+            b._bgcol = T["card"] if on else None
+            b._fg = T["fg"] if on else T["muted"]
             if not on:
                 b.kind = "ghost"
             b.draw()
@@ -1091,10 +1065,8 @@ class App(tk.Tk):
         head = tk.Frame(sb, bg=T["side"])
         head.pack(fill="x", padx=18, pady=(22, 20))
         logo = tk.Canvas(head, width=40, height=40, bg=T["side"], highlightthickness=0)
-        a2 = T.get("acc2", _mix(T["acc"], "#ffffff", 0.35))
-        for k in range(12):             # kleiner Farbverlauf im Logo
-            logo.create_oval(2 + k, 2 + k, 38 - k, 38 - k, fill=_mix(T["acc"], a2, k / 11), outline="")
-        logo.create_text(20, 20, text="♪", fill="#ffffff", font=(FONT, 15, "bold"))
+        logo.create_oval(2, 2, 38, 38, fill=T["acc"], outline="")
+        logo.create_text(20, 20, text="♪", fill=T["acc_fg"], font=(FONT, 15, "bold"))
         logo.pack(side="left")
         tt = tk.Frame(head, bg=T["side"])
         tt.pack(side="left", padx=10)
@@ -1154,11 +1126,11 @@ class App(tk.Tk):
 
     def _build_playerbar(self, root):
         T = self.T
-        bar = tk.Frame(root, bg=T["side"], height=96)
+        bar = tk.Frame(root, bg=T["side"], height=104)
         bar.pack(side="bottom", fill="x")
         bar.pack_propagate(False)
         self.pb_bar, self._pb_bg = bar, T["side"]
-        tk.Frame(root, bg=_mix(T["side"], T["acc"], 0.35), height=1).pack(side="bottom", fill="x")
+        tk.Frame(root, bg=T["card"], height=1).pack(side="bottom", fill="x")
         left = tk.Frame(bar, bg=T["side"], width=330)
         left.pack(side="left", fill="y", padx=(16, 0))
         left.pack_propagate(False)
@@ -1166,12 +1138,15 @@ class App(tk.Tk):
         self.pb_cover.pack(side="left", pady=14)
         ex = tk.Frame(left, bg=T["side"])
         ex.pack(side="right", padx=(0, 6))
-        for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu)]:
+        for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu), ("⏾", self._sleep_menu)]:
             b = tk.Label(ex, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15, "bold"), padx=6, cursor="hand2")
             b.pack(side="left")
             b.bind("<Button-1>", lambda e, c=cb: c(e))
             b.bind("<Enter>", lambda e, w=b: w.config(fg=T["fg"]))
-            b.bind("<Leave>", lambda e, w=b: w.config(fg=T["muted"]))
+            b.bind("<Leave>", lambda e, w=b: w.config(fg=T["acc"] if (w is getattr(self, "sleep_btn", None) and
+                                                                       (self.sleep_at or self.sleep_after_song)) else T["muted"]))
+            if txt == "⏾":
+                self.sleep_btn = b
         tx = tk.Frame(left, bg=T["side"])
         tx.pack(side="left", fill="x", expand=True, padx=12)
         self.pb_title = self.lbl(tx, "Nichts ausgewählt", 10, bold=True, bg=T["side"])
@@ -1181,7 +1156,7 @@ class App(tk.Tk):
         right = tk.Frame(bar, bg=T["side"])
         right.pack(side="right", fill="y", padx=16)
         rt = tk.Frame(right, bg=T["side"])
-        rt.pack(pady=(16, 4), anchor="e")
+        rt.pack(pady=(10, 2), anchor="e")
         self.lbl(rt, "Lauter:", 8, muted=True, bg=T["side"]).pack(side="left", padx=(0, 6))
         self.seg(rt, self.boost, [(0, "Aus"), (1, "Boost"), (2, "Mega")],
                  cmd=lambda: setattr(self.engine, "boost", self.boost.get())).pack(side="left")
@@ -1197,6 +1172,21 @@ class App(tk.Tk):
         self.vol_music.trace_add("write", lambda *a: self.music_vol_lbl.config(text=f"{int(self.vol_music.get())}%")
                                  if self.music_vol_lbl.winfo_exists() else None)
         self.music_vol_lbl.pack(side="left")
+        rc = tk.Frame(right, bg=T["side"])
+        rc.pack(anchor="e", pady=(2, 0))
+        hp = tk.Label(rc, text="🎧", bg=T["side"], fg=T["muted"], font=(FONT, 10), cursor="hand2")
+        hp.pack(side="left")
+        hp.bind("<Button-1>", self._monitor_menu)
+        self.mon_lbl = self.lbl(rc, "", 8, muted=True, bg=T["side"], width=11, anchor="w", cursor="hand2")
+
+        def monv(v):
+            self.engine.mon_vol = float(v) / 100
+            self._mon_text()
+            self._save_later()
+        Slider(rc, self.vol_mon, 100, monv, T, length=150).pack(side="left", padx=6)
+        self.mon_lbl.pack(side="left")
+        self.mon_lbl.bind("<Button-1>", self._monitor_menu)
+        self._mon_text()
         mid = tk.Frame(bar, bg=T["side"])
         mid.pack(side="left", fill="both", expand=True, padx=20)
         ctr = tk.Frame(mid, bg=T["side"])
@@ -1229,18 +1219,118 @@ class App(tk.Tk):
         self._refresh_mode_btns()
         self._update_playerbar_info()
 
+    # ───────────── Sleep-Timer ─────────────
+    def _sleep_menu(self, e):
+        import time as _t
+        m = self._menu()
+        if self.sleep_at:
+            rest = max(0, int(self.sleep_at - _t.time()))
+            m.add_command(label=f"  ⏾  Musik stoppt in {rest // 60}:{rest % 60:02d}", state="disabled")
+        elif self.sleep_after_song:
+            m.add_command(label="  ⏾  Musik stoppt nach diesem Song", state="disabled")
+        else:
+            m.add_command(label="  ⏾  SLEEP-TIMER", state="disabled")
+        m.add_separator()
+        for mins in (15, 30, 45, 60, 90):
+            m.add_command(label=f"       In {mins} Minuten stoppen", command=lambda n=mins: self.set_sleep(n))
+        m.add_command(label="       Nach diesem Song stoppen", command=lambda: self.set_sleep("song"))
+        if self.sleep_at or self.sleep_after_song:
+            m.add_separator()
+            m.add_command(label="  ✕   Timer aus", command=lambda: self.set_sleep(None))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def set_sleep(self, v):
+        import time as _t
+        self.sleep_after_song = v == "song"
+        self.sleep_at = (_t.time() + v * 60) if isinstance(v, int) else None
+        on = bool(self.sleep_at or self.sleep_after_song)
+        if getattr(self, "sleep_btn", None) and self.sleep_btn.winfo_exists():
+            self.sleep_btn.config(fg=self.T["acc"] if on else self.T["muted"])
+        self.status_txt.set("⏾ Sleep-Timer: " + ("aus" if not on else ("nach diesem Song" if self.sleep_after_song
+                                                                          else f"{v} Minuten")))
+
+    def _sleep_tick(self):
+        import time as _t
+        if not self.sleep_at:
+            return
+        rest = self.sleep_at - _t.time()
+        base = self.vol_music.get() / 100
+        if rest <= 0:
+            self.player.playing = False
+            self.player.volume = base
+            self.set_sleep(None)
+            self.status_txt.set("⏾ Sleep-Timer: Musik gestoppt. Gute Nacht 🌙")
+        elif rest < 8:
+            self.player.volume = base * rest / 8      # sanft ausblenden
+
+    # ───────────── Statistiken ─────────────
+    def _stats_tick(self):
+        import time as _t
+        now = _t.time()
+        dt = now - getattr(self, "_st_last", now)
+        self._st_last = now
+        if not (self.player.playing and 0 <= self.current < len(self.playlist)) or dt > 2:
+            return
+        p = self.playlist[self.current]
+        src = (self.checks.get(p) or {}).get("source") or p      # zensierte Version zaehlt fuers Original
+        st = self.stats.setdefault(src, {"plays": 0, "secs": 0.0})
+        st["secs"] = st.get("secs", 0.0) + dt
+        if getattr(self, "_st_song", None) != self.current:
+            self._st_song, self._st_played = self.current, 0.0
+        self._st_played += dt
+        if self._st_played >= 30 and not getattr(self, "_st_counted", None) == (self.current, id(self.player.data)):
+            self._st_counted = (self.current, id(self.player.data))
+            st["plays"] = st.get("plays", 0) + 1
+            st["last"] = int(now)
+        self._st_save = getattr(self, "_st_save", 0) + dt
+        if self._st_save > 60:
+            self._st_save = 0
+            self._save()
+
+    def _mon_text(self):
+        if not getattr(self, "mon_lbl", None) or not self.mon_lbl.winfo_exists():
+            return
+        off = self.mon_var.get() in ("", "(aus)")
+        self.mon_lbl.config(text="Ich höre: aus" if off else f"Ich höre: {int(self.vol_mon.get())}%")
+
+    def _save_later(self):
+        if getattr(self, "_sv_job", None):
+            self.after_cancel(self._sv_job)
+        self._sv_job = self.after(800, self._save)
+
+    def _monitor_menu(self, e):
+        """Schnell auswaehlen, wo DU die Musik hoerst (oder aus)."""
+        m = self._menu()
+        cur = self.mon_var.get()
+        m.add_command(label="  🎧  WO HÖRE ICH DIE MUSIK?", state="disabled")
+        m.add_command(label=("  ✔  " if cur in ("", "(aus)") else "       ") + "Gar nicht (nur die anderen hören sie)",
+                      command=lambda: self._set_monitor("(aus)"))
+        m.add_separator()
+        for lab, _ in self.outs:
+            if "CABLE" in lab:
+                continue           # das virtuelle Kabel ist nicht zum Hoeren da
+            m.add_command(label=("  ✔  " if lab == cur else "       ") + lab[:60], command=lambda l=lab: self._set_monitor(l))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _set_monitor(self, lab):
+        self.mon_var.set(lab)
+        self._mon_text()
+        self._save()
+        if self.engine.running:
+            self._restart_engine()
+        self.status_txt.set("🎧 Mithören: " + ("aus" if lab == "(aus)" else lab[:40]))
+
     def _draw_play(self):
         T = self.T
         c = self.play_btn
         c.delete("all")
-        a2 = T.get("acc2", _mix(T["acc"], "#ffffff", 0.35))
-        for k in range(10):           # Play-Knopf mit Farbverlauf
-            c.create_oval(1 + k * 0.6, 1 + k * 0.6, 43 - k * 0.6, 43 - k * 0.6, fill=_mix(T["acc"], a2, k / 9), outline="")
+        c.create_oval(2, 2, 42, 42, fill=T["fg"], outline="")
+        ic = self._pb_bg if hasattr(self, "_pb_bg") else T["side"]
         if self.player.playing:
-            rrect(c, 15, 13, 20, 31, 2, fill="#ffffff", outline="")
-            rrect(c, 24, 13, 29, 31, 2, fill="#ffffff", outline="")
+            rrect(c, 15, 13, 20, 31, 2, fill=ic, outline="")
+            rrect(c, 24, 13, 29, 31, 2, fill=ic, outline="")
         else:
-            c.create_polygon(18, 12, 18, 32, 32, 22, fill="#ffffff", outline="", smooth=False)
+            c.create_polygon(18, 12, 18, 32, 32, 22, fill=ic, outline="", smooth=False)
         self._play_state = self.player.playing
 
     def _refresh_mode_btns(self):
@@ -1285,7 +1375,7 @@ class App(tk.Tk):
                     col = "#%02x%02x%02x" % tuple(sum(p[k] for p in top) // len(top) for k in range(3))
                 except Exception:
                     col = None
-        new = _mix(T["side"], col, 0.28) if col else T["side"]
+        new = _mix(T["side"], col, 0.14) if col else T["side"]
         old = getattr(self, "_pb_bg", T["side"])
         if new == old:
             return
@@ -2039,6 +2129,12 @@ class App(tk.Tk):
         self.btn(r, (self.ptt_key.get() or "keine").upper(), self.set_ptt_key, small=True).pack()
         r = self.setting_row(box, "Alles zurücksetzen", "F7, F8, F9, F10 und Strg+Shift+O wie am Anfang.", last=True)
         self.btn(r, "Zurücksetzen", self.reset_keys, small=True).pack()
+        box = self.section(col, "🎛 Stream Deck")
+        r = self.setting_row(box, "Einfach: Hotkey-Taste", "In der Stream-Deck-App die Aktion „System → Hotkey“ auf eine "
+                             "Taste ziehen und das CleanVC-Tastenkürzel von oben eintragen (z. B. F9 = Play/Pause). Fertig.")
+        r = self.setting_row(box, "Profi: Befehle per Link", "Für jeden Song-, Sound- oder Player-Befehl einen Link kopieren "
+                             "und im Stream Deck mit „Website“ (Hintergrund) oder dem Plugin „API Ninja“ benutzen.", last=True)
+        self.btn(r, "Links anzeigen", self.streamdeck_dialog, small=True).pack()
         box = self.section(col, "📱 Handy-Fernbedienung")
         r = self.setting_row(box, "Fernbedienung", "Handy muss im selben WLAN sein. QR-Code mit der Handy-Kamera scannen. "
                              "Beim ersten Mal fragt Windows evtl. nach der Firewall → „Zulassen“.")
@@ -2069,6 +2165,36 @@ class App(tk.Tk):
         r = self.setting_row(box, "Meme-Sounds mit einem Klick", "Vine Boom, Bruh, Metal Pipe, Airhorn, Sad Violin, "
                              "Emotional Damage, Taco Bell … ins Soundboard laden.", last=True)
         self.btn(r, "Laden", self.sound_pack, accent=True, small=True).pack()
+
+    def streamdeck_dialog(self):
+        T = self.T
+        if not (getattr(self, "remote", None) and self.remote.httpd):
+            self.toggle_remote(quiet=True)       # die Links brauchen den kleinen Webserver
+        if not (getattr(self, "remote", None) and self.remote.httpd):
+            return messagebox.showerror(APP, "Konnte den Befehls-Server nicht starten.")
+        base = f"http://127.0.0.1:{self.remote.port}/api/cmd?k={self.remote.key}&c="
+        w = tk.Toplevel(self)
+        w.title("Stream Deck – Befehle")
+        w.configure(bg=T["bg"])
+        w.geometry(f"560x620+{self.winfo_rootx() + 300}+{self.winfo_rooty() + 60}")
+        self.lbl(w, "Stream Deck – Befehle", 16, bold=True, bg=T["bg"]).pack(anchor="w", padx=20, pady=(18, 2))
+        self.lbl(w, "„Kopieren“ klicken und den Link im Stream Deck einfügen (Aktion „Website“ mit Haken bei "
+                    "„Im Hintergrund“). Die Links funktionieren nur auf diesem PC und nur, solange CleanVC läuft.",
+                 9, muted=True, bg=T["bg"], wraplength=510, justify="left").pack(anchor="w", padx=20, pady=(0, 10))
+        area, box = self.scroll_area(w)
+        area.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        items = [("⏯ Play / Pause", "play"), ("⏭ Nächster Song", "next"), ("⏮ Vorheriger Song", "prev"),
+                 ("🎙 Mikro an/aus", "mic"), ("■ Alle Sounds stoppen", "stopsfx"), ("⇄ Zufällig an/aus", "shuffle")]
+        items += [(f"🔊 {s['name'][:30]}", f"sound&v={i}") for i, s in enumerate(self.sounds)]
+
+        def copy(u, lab):
+            self.clipboard_clear()
+            self.clipboard_append(u)
+            self.status_txt.set(f"📋 Link kopiert: {lab}")
+        sec = self.section(box, "Befehle")
+        for i, (lab, cmd) in enumerate(items):
+            r = self.setting_row(sec, lab, last=i == len(items) - 1)
+            self.btn(r, "📋 Kopieren", lambda u=base + cmd, l=lab: copy(u, l), small=True).pack()
 
     def show_in_folder(self, p):
         try:
@@ -2283,10 +2409,6 @@ class App(tk.Tk):
                     maxv=200).pack(fill="x", pady=3)
         self.slider(L, "Bass", self.mic_bass, lambda v: self._apply_mic(), maxv=12, minv=-12, unit=" dB").pack(fill="x", pady=3)
         self.slider(L, "Höhen", self.mic_treble, lambda v: self._apply_mic(), maxv=12, minv=-12, unit=" dB").pack(fill="x", pady=3)
-        self.lbl(L, "Stimmeffekt", 8, muted=True, bg=T["panel"]).pack(anchor="w", pady=(8, 2))
-        fx = ttk.Combobox(L, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly")
-        fx.pack(fill="x")
-        fx.bind("<<ComboboxSelected>>", lambda e: self.fx.set(self.fx_var.get()))
         R = self.card(cols, "🧹  Störgeräusche")
         R.pack(side="left", fill="both", expand=True, padx=(6, 0))
         self.slider(R, "Rauschsperre", self.mic_gate, lambda v: self._apply_mic()).pack(fill="x", pady=3)
@@ -2735,7 +2857,7 @@ class App(tk.Tk):
 
     def section(self, parent, title):
         T = self.T
-        self.lbl(parent, title.upper(), 8, bold=True, fg=_mix(T["muted"], T["acc"], 0.35)).pack(anchor="w", pady=(18, 7), padx=4)
+        self.lbl(parent, title.upper(), 8, bold=True, muted=True).pack(anchor="w", pady=(18, 7), padx=4)
         box = RoundBox.make(parent, T["panel"], radius=18, pad=4)
         box.pack(fill="x")
         return box
@@ -2819,10 +2941,6 @@ class App(tk.Tk):
         r = self.setting_row(box, "Push-to-Talk-Taste", "Klicken und dann die gewünschte Taste drücken.")
         self.ptt_key_btn = self.btn(r, f"Taste: {self.ptt_key.get()}", self.set_ptt_key, small=True)
         self.ptt_key_btn.pack()
-        r = self.setting_row(box, "Stimmeffekt", "Verändert deine Stimme.", last=True)
-        cb = ttk.Combobox(r, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly", width=20)
-        cb.pack()
-        cb.bind("<<ComboboxSelected>>", lambda e: self.fx.set(self.fx_var.get()))
         box = self.section(col, "Wenn ich rede")
         r = self.setting_row(box, "Musik leiser machen", "Playlist, Soundboard-Musik und Spotify werden leiser, sobald du sprichst.")
         self.switch(r, self.duck, lambda: setattr(self.engine, "duck", self.duck.get())).pack()
@@ -2854,6 +2972,10 @@ class App(tk.Tk):
         r = self.setting_row(box, "Zurücksetzen", last=True)
         self.btn(r, "Alles auf 0", lambda: ([v.set(0) for v in (self.eq_bass, self.eq_mid, self.eq_treble)],
                                             self._apply_eq(), self._save()), small=True).pack()
+        box = self.section(col, "Lautstärke")
+        r = self.setting_row(box, "Lautstärke angleichen", "Alle Songs gleich laut – kein Song ist plötzlich viel lauter "
+                             "oder leiser als der davor.", last=True)
+        self.switch(r, self.norm, self._norm_changed).pack()
         box = self.section(col, "Übergänge")
         r = self.setting_row(box, "Crossfade", "Songs gehen weich ineinander über (0 = aus).", last=True)
         self.mini_slider(r, self.xfade, lambda v: (self._apply_eq(), self._save()), maxv=8, unit=" s").pack()
@@ -2861,6 +2983,48 @@ class App(tk.Tk):
         r = self.setting_row(box, "🎤 Karaoke-Fenster", "Zeigt den Songtext passend zur Musik (kleines Fenster, "
                              "bleibt im Vordergrund).", last=True)
         self.btn(r, "Öffnen", self.karaoke_window, accent=True, small=True).pack()
+        self._stats_section(col)
+
+    def _norm_changed(self):
+        core.Player.normalize = self.norm.get()
+        self.player.cache.clear()        # neu laden, damit es sofort wirkt
+        self._save()
+        self.status_txt.set("Lautstärke angleichen: " + ("an" if self.norm.get() else "aus") + " (ab dem nächsten Song)")
+
+    def _stats_section(self, col):
+        T = self.T
+        box = self.section(col, "📊 Statistiken")
+        st = {p: v for p, v in self.stats.items() if os.path.exists(p)}
+        total = sum(v.get("secs", 0) for v in st.values())
+        plays = sum(v.get("plays", 0) for v in st.values())
+        h, m = int(total // 3600), int(total % 3600 // 60)
+        r = self.setting_row(box, f"{h} Std. {m} Min. Musik gehört", f"{plays}× Songs abgespielt · {len(st)} verschiedene Songs")
+        self.btn(r, "Zurücksetzen", self._reset_stats, small=True).pack()
+        top = sorted(st.items(), key=lambda kv: (kv[1].get("plays", 0), kv[1].get("secs", 0)), reverse=True)[:10]
+        if not top:
+            self.lbl(box, "Noch keine Daten – hör ein bisschen Musik 🎵", 9, muted=True, bg=T["panel"]).pack(anchor="w", padx=18, pady=(0, 14))
+            return
+        lst = tk.Frame(box, bg=T["panel"])
+        lst.pack(fill="x", padx=18, pady=(4, 14))
+        for n, (p, v) in enumerate(top, 1):
+            row = tk.Frame(lst, bg=T["panel"])
+            row.pack(fill="x", pady=3)
+            self.lbl(row, f"{n}.", 10, bold=True, muted=True, bg=T["panel"], width=3).pack(side="left")
+            nm = os.path.splitext(os.path.basename(p))[0]
+            img = self.cover_img(p, 32, nm)
+            if img:
+                cl = tk.Label(row, image=img, bg=T["panel"])
+                cl.image = img
+                cl.pack(side="left", padx=(0, 10))
+            self.lbl(row, nm[:55], 9, bold=True, bg=T["panel"]).pack(side="left")
+            mins = int(v.get("secs", 0) // 60)
+            self.lbl(row, f"{v.get('plays', 0)}×  ·  {mins} Min.", 9, muted=True, bg=T["panel"]).pack(side="right")
+
+    def _reset_stats(self):
+        if messagebox.askyesno(APP, "Alle Statistiken löschen?"):
+            self.stats = {}
+            self._save()
+            self._rebuild_keep("music")
 
     # --- Tab: Zensur ---
     def _set_censor(self, col):
@@ -3751,7 +3915,11 @@ class App(tk.Tk):
                 traceback.print_exc()
         if self.player.ended:
             self.player.ended = False
-            self.next_track(True)
+            if self.sleep_after_song:
+                self.set_sleep(None)
+                self.status_txt.set("⏾ Song zu Ende – Musik gestoppt. Gute Nacht 🌙")
+            else:
+                self.next_track(True)
         pl = self.player
         if (pl.crossfade > 0 and pl.playing and pl.full and pl.xf is None and pl.data is not None
                 and (pl.end_at or len(pl.data)) - pl.pos < pl.crossfade * SR):
@@ -3760,6 +3928,8 @@ class App(tk.Tk):
                 self.next_track(True)       # naechsten Song schon starten -> weicher Uebergang
         self._karaoke_tick()
         self._overlay_tick()
+        self._sleep_tick()
+        self._stats_tick()
         self._tick = getattr(self, "_tick", 0) + 1
         if getattr(self, "_remote_cache", None) is not None and self.remote.httpd and (self._tick % 8 == 0 or not self._remote_cache["v"]):
             try:

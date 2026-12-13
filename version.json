@@ -1,10 +1,10 @@
 {
- "version": "3.1.0",
- "notes": "Neu: Spiel-Erkennung – CleanVC sieht, welches Spiel läuft (bei Roblox sogar welches Roblox-Spiel) und stellt automatisch auf Roblox um. Dazu: neues Design 3.0, Overlay wie bei Discord, Tastenkürzel.",
+ "version": "3.2.0",
+ "notes": "Schlichtes Design (ohne Farbverläufe), Stimmeffekte entfernt, Lautstärke angleichen, Sleep-Timer, Statistiken, Stream-Deck-Befehle, Mithören direkt in der Player-Leiste.",
  "files": {
-  "core.py": "1ae1b3f4c0dc80ef5f6cd101f145b3183bcc5ba7ddbdcc691766eeb9f159a482",
-  "cleanvc.py": "f15739804126c9218f81d0049156063ac45030bbf5a176adecaf0bc27483134f",
-  "extras.py": "67769cfc4e90de1b35b41de8e863542df5ce1609c8d1132375402f0d60458c92",
+  "core.py": "d46306ea21fc3c72214ce0caf5bcad378c08e5b61b5b8a567cf714833e234676",
+  "cleanvc.py": "030579ba210fe3f55d5b2f9e84b3c48a7c15f3153d666b22795e1fd981945dbd",
+  "extras.py": "0f2d82c1d3dd912ed78bc954da0e4b638a2dd685ab95726049e9c3727690913a",
   "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
  }
 }

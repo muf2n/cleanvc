@@ -108,45 +108,98 @@ def lan_ip():
 
 
 PAGE = r"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>CleanVC Fernbedienung</title><style>
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}body{margin:0;font-family:system-ui,Segoe UI,Arial;background:#0f1014;color:#eee}
-header{padding:16px;background:#17181e;position:sticky;top:0;z-index:2}h1{font-size:18px;margin:0 0 4px}#now{color:#1ed760;font-weight:700;font-size:15px;min-height:20px}
-.ctl{display:flex;gap:10px;justify-content:center;margin:12px 0 6px}.ctl button{width:64px;height:64px;border-radius:50%;font-size:24px}
-button{background:#23252e;color:#eee;border:0;border-radius:12px;padding:12px;font-size:15px}button:active{background:#1ed760;color:#000}
-#play{background:#fff;color:#000}.vol{display:flex;align-items:center;gap:10px}input[type=range]{flex:1;accent-color:#1ed760}
-.tabs{display:flex;gap:6px;padding:10px 16px}.tabs button{flex:1}.tabs .on{background:#fff;color:#000}
-.list{padding:0 12px 30px}.song{display:block;width:100%;text-align:left;margin:6px 0}.song.cur{outline:2px solid #1ed760}
-.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:0 12px 30px}.grid button{min-height:64px}
-</style></head><body><header><h1>🎵 CleanVC</h1><div id="now">…</div>
-<div class="ctl"><button onclick="c('prev')">⏮</button><button id="play" onclick="c('play')">⏯</button><button onclick="c('next')">⏭</button></div>
-<div class="vol">🔈<input id="vol" type="range" min="0" max="200" onchange="c('vol',this.value)"><span id="vl"></span></div>
-<div class="ctl" style="margin-top:8px"><button style="width:auto;border-radius:12px;height:auto" onclick="c('mic')">🎙 Mikro an/aus</button>
-<button style="width:auto;border-radius:12px;height:auto" onclick="c('stopsfx')">■ Sounds stoppen</button></div></header>
-<div class="tabs"><button id="t1" class="on" onclick="tab(1)">Songs</button><button id="t2" onclick="tab(2)">Soundboard</button></div>
-<div id="songs" class="list"></div><div id="sounds" class="grid" style="display:none"></div>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d0f17"><meta name="apple-mobile-web-app-capable" content="yes">
+<title>CleanVC</title><style>
+:root{--bg:#0d0f17;--panel:#161927;--card:#1f2336;--fg:#eef0ff;--mut:#8d93b5;--acc:#8b5cf6;--acc2:#22d3ee}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;margin:0}
+body{font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding-bottom:40px}
+.hero{position:relative;padding:calc(18px + env(safe-area-inset-top)) 18px 20px;overflow:hidden}
+.bgblur{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(40px) saturate(1.4);opacity:.55;transition:background-image .4s}
+.hero:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(13,15,23,.15),var(--bg) 92%)}
+.hero>*{position:relative;z-index:1}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.logo{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,var(--acc),var(--acc2));display:grid;place-items:center;font-weight:800}
+.top b{font-size:18px}.top small{margin-left:auto;color:var(--mut);font-size:12px;display:flex;align-items:center;gap:6px}
+.dot{width:8px;height:8px;border-radius:50%;background:#2fd27a;box-shadow:0 0 8px #2fd27a}
+.np{display:flex;flex-direction:column;align-items:center;text-align:center}
+.cover{width:min(62vw,250px);aspect-ratio:1;border-radius:22px;background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 18px 50px rgba(0,0,0,.55);background-size:cover;background-position:center;display:grid;place-items:center;font-size:64px}
+.title{font-size:20px;font-weight:800;margin-top:18px;line-height:1.25;padding:0 10px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sub{color:var(--mut);font-size:13px;margin-top:4px}
+.prog{width:100%;margin-top:18px}.bar{height:6px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));border-radius:6px;transition:width .9s linear}
+.times{display:flex;justify-content:space-between;color:var(--mut);font-size:11px;margin-top:6px}
+.ctl{display:flex;align-items:center;justify-content:center;gap:22px;margin-top:10px}
+.ib{background:none;border:0;color:var(--fg);padding:8px;border-radius:50%;display:grid;place-items:center}
+.ib svg{width:30px;height:30px;fill:currentColor}.ib.sm svg{width:22px;height:22px}.ib.on{color:var(--acc2)}
+.play{width:74px;height:74px;border-radius:50%;border:0;background:linear-gradient(135deg,var(--acc),var(--acc2));display:grid;place-items:center;box-shadow:0 10px 30px rgba(139,92,246,.45)}
+.play svg{width:34px;height:34px;fill:#fff}
+button:active{transform:scale(.93)}
+.vol{display:flex;align-items:center;gap:12px;margin:18px 2px 0}.vol svg{width:20px;height:20px;fill:var(--mut)}
+input[type=range]{-webkit-appearance:none;flex:1;height:6px;border-radius:6px;background:rgba(255,255,255,.12)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+.vol span{color:var(--mut);font-size:12px;width:40px;text-align:right}
+.chips{display:flex;gap:8px;margin-top:16px}.chip{flex:1;border:0;border-radius:14px;background:var(--card);color:var(--fg);padding:12px 6px;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
+.chip.on{background:linear-gradient(135deg,var(--acc),var(--acc2))}.chip.off{background:#3a1c25;color:#ff8a9a}
+.tabs{display:flex;margin:6px 16px 10px;background:var(--panel);border-radius:16px;padding:4px}
+.tabs button{flex:1;border:0;background:none;color:var(--mut);padding:11px;border-radius:12px;font-size:14px;font-weight:700}
+.tabs .on{background:var(--card);color:var(--fg)}
+.list{padding:0 12px}.song{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;color:var(--fg);padding:8px;border-radius:14px;text-align:left}
+.song:active,.song.cur{background:var(--panel)}.th{width:46px;height:46px;border-radius:10px;flex:none;background-size:cover;background-position:center;display:grid;place-items:center;font-weight:800;color:#fff}
+.sn{flex:1;min-width:0}.sn b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sn small{color:var(--mut);font-size:11px}.song.cur b{color:var(--acc2)}
+.eq{display:flex;gap:2px;align-items:flex-end;height:16px}.eq i{width:3px;background:var(--acc2);border-radius:2px;animation:eq .8s infinite ease-in-out}
+.eq i:nth-child(2){animation-delay:.2s}.eq i:nth-child(3){animation-delay:.4s}@keyframes eq{0%,100%{height:4px}50%{height:16px}}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:0 16px}
+.tile{border:0;border-radius:18px;min-height:86px;color:#fff;font-weight:700;font-size:14px;padding:12px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.tile svg{width:22px;height:22px;fill:#fff;opacity:.9}
+.empty{color:var(--mut);text-align:center;padding:40px 20px;font-size:14px;line-height:1.5}
+.err{position:fixed;left:16px;right:16px;bottom:20px;background:#3a1c25;color:#ffb3bf;padding:12px;border-radius:14px;text-align:center;display:none;z-index:9}
+</style></head><body>
+<div class="hero"><div class="bgblur" id="bgb"></div>
+<div class="top"><div class="logo">♪</div><b>CleanVC</b><small><span class="dot"></span>verbunden</small></div>
+<div class="np"><div class="cover" id="cov">♪</div><div class="title" id="tt">Nichts ausgewählt</div><div class="sub" id="sub">Tippe unten auf einen Song</div>
+<div class="prog"><div class="bar"><i id="pb"></i></div><div class="times"><span id="t1">0:00</span><span id="t2">0:00</span></div></div>
+<div class="ctl"><button class="ib sm" id="shuf" onclick="c('shuffle')"><svg viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2 1.4-1.4zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4h-5.5zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2-3.2-3.1z"/></svg></button>
+<button class="ib" onclick="c('prev')"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+<button class="play" onclick="c('play')"><svg id="pi" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+<button class="ib" onclick="c('next')"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+<button class="ib sm" id="loop" onclick="c('loop')"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg></button></div></div>
+<div class="vol"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
+<input id="vol" type="range" min="0" max="200" oninput="vl.textContent=this.value+'%'" onchange="c('vol',this.value)"><span id="vl">100%</span></div>
+<div class="chips"><button class="chip" id="mic" onclick="c('mic')">🎙 Mikro</button><button class="chip" onclick="c('stopsfx')">⏹ Sounds stoppen</button></div></div>
+<div class="tabs"><button id="t_s" class="on" onclick="tab(1)">Songs</button><button id="t_b" onclick="tab(2)">Soundboard</button></div>
+<div id="songs" class="list"></div><div id="sounds" class="grid" style="display:none"></div><div class="err" id="err">⚠ Keine Verbindung zum PC – ist CleanVC offen?</div>
 <script>
-const K=new URLSearchParams(location.search).get('k');let S=null,T=1;
-function c(a,v){fetch('/api/cmd?k='+K+'&c='+a+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(()=>setTimeout(load,250))}
-function tab(n){T=n;document.getElementById('songs').style.display=n==1?'':'none';document.getElementById('sounds').style.display=n==2?'':'none';
-document.getElementById('t1').className=n==1?'on':'';document.getElementById('t2').className=n==2?'on':''}
+const K=new URLSearchParams(location.search).get('k');let S=null;const $=id=>document.getElementById(id);
+const COLS=['#e8505b','#f9a826','#14b8a6','#3b82f6','#8b5cf6','#ec4899','#22c55e','#f97316','#06b6d4'];
+const col=s=>COLS[[...s].reduce((a,ch)=>a+ch.charCodeAt(0),0)%COLS.length];
+const fmt=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function c(a,v){fetch('/api/cmd?k='+K+'&c='+a+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(()=>setTimeout(load,200))}
+function tab(n){$('songs').style.display=n==1?'':'none';$('sounds').style.display=n==2?'':'none';$('t_s').className=n==1?'on':'';$('t_b').className=n==2?'on':''}
 function esc(s){return s.replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
-function load(){fetch('/api/state?k='+K).then(r=>r.json()).then(d=>{const first=!S;S=d;
-document.getElementById('now').textContent=(d.playing?'▶ ':'⏸ ')+(d.title||'Nichts ausgewählt');
-const v=document.getElementById('vol');if(document.activeElement!==v)v.value=d.vol;document.getElementById('vl').textContent=d.vol+'%';
-if(first||d.sig!==load.sig){load.sig=d.sig;
-document.getElementById('songs').innerHTML=d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" onclick="c(\'song\','+i+')">'+(s.locked?'🔒 ':'')+esc(s.n)+'</button>').join('');
-document.getElementById('sounds').innerHTML=d.sounds.map((s,i)=>'<button onclick="c(\'sound\','+i+')">'+esc(s)+'</button>').join('');}
-else{document.querySelectorAll('.song').forEach((b,i)=>b.classList.toggle('cur',i==d.cur))}}).catch(()=>{document.getElementById('now').textContent='⚠ Keine Verbindung zum PC'})}
-load();setInterval(load,2000);
+const PLAY='<path d="M8 5v14l11-7z"/>',PAUSE='<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+function load(){fetch('/api/state?k='+K).then(r=>r.json()).then(d=>{$('err').style.display='none';if(!d.songs)return;
+$('tt').textContent=d.title||'Nichts ausgewählt';$('sub').textContent=d.title?(d.view||'Alle Songs'):'Tippe unten auf einen Song';
+$('pi').innerHTML=d.playing?PAUSE:PLAY;$('pb').style.width=(d.len?100*d.pos/d.len:0)+'%';$('t1').textContent=fmt(d.pos);$('t2').textContent=fmt(d.len);
+$('shuf').classList.toggle('on',d.shuffle);$('loop').classList.toggle('on',d.loop);
+const m=$('mic');m.className='chip '+(d.mic?'on':'off');m.textContent=d.mic?'🎙 Mikro an':'🔇 Mikro aus';
+const v=$('vol');if(document.activeElement!==v){v.value=d.vol;$('vl').textContent=d.vol+'%'}
+const cu=d.cur>=0?'/api/cover?k='+K+'&i='+d.cur+'&s='+d.sig:'';
+if(cu!==load.cu){load.cu=cu;$('cov').style.backgroundImage=cu?'url('+cu+')':'';$('cov').textContent=cu?'':'♪';$('bgb').style.backgroundImage=cu?'url('+cu+')':''}
+if(d.sig!==load.sig||d.cur!==load.cur||d.playing!==load.pl){load.sig=d.sig;load.cur=d.cur;load.pl=d.playing;
+$('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(/api/cover?k='+K+'&i='+i+'&s='+d.sig+')"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?'🔒 gesperrt (nicht jugendfrei)':(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">Noch keine Songs.<br>Lade am PC welche über YouTube.</div>';
+$('sounds').innerHTML=d.sounds.length?d.sounds.map((s,i)=>'<button class="tile" style="background:linear-gradient(135deg,'+col(s)+','+col(s+'x')+')" onclick="c(\'sound\','+i+')"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>'+esc(s)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">Noch keine Sounds im Soundboard.</div>'}
+}).catch(()=>{$('err').style.display='block'})}
+load();setInterval(load,1000);
 </script></body></html>"""
 
 
 class Remote:
     """Kleiner Webserver im WLAN. Befehle gehen ueber on_cmd(cmd, wert) an die App (thread-sicher per Queue)."""
 
-    def __init__(self, get_state, on_cmd, port=8765):
-        self.get_state, self.on_cmd, self.port = get_state, on_cmd, port
+    def __init__(self, get_state, on_cmd, port=8765, get_cover=None):
+        self.get_state, self.on_cmd, self.port, self.get_cover = get_state, on_cmd, port, get_cover
         self.key = secrets.token_urlsafe(6)
         self.httpd = None
 
@@ -181,6 +234,19 @@ class Remote:
                     return self._send(200, PAGE, "text/html; charset=utf-8")
                 if u.path == "/api/state":
                     return self._send(200, json.dumps(remote.get_state()), "application/json")
+                if u.path == "/api/cover":
+                    f = remote.get_cover(q.get("i", ["-1"])[0]) if remote.get_cover else None
+                    if f and os.path.exists(f):
+                        with open(f, "rb") as fh:
+                            b = fh.read()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(len(b)))
+                        self.send_header("Cache-Control", "max-age=3600")
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    return self._send(404, "", "text/plain")
                 if u.path == "/api/cmd":
                     remote.on_cmd(q.get("c", [""])[0], q.get("v", [None])[0])
                     return self._send(200, "ok", "text/plain")

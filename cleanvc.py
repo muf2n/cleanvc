@@ -19,6 +19,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox, simpledialog, colorchooser
 
 import numpy as np
@@ -45,6 +46,10 @@ except Exception:
 # ───────────────────────────── Designs ─────────────────────────────
 
 THEMES = {
+    "Midnight": dict(bg="#0d0f17", side="#080a10", panel="#151826", card="#1e2234", hover="#272c42",
+                     fg="#eef0ff", muted="#8d93b5", acc="#8b5cf6", acc_fg="#ffffff", acc2="#22d3ee"),
+    "Sunset": dict(bg="#140d12", side="#0c0709", panel="#1f141b", card="#2a1b24", hover="#36222e",
+                   fg="#fff1ec", muted="#b8939b", acc="#ff6b4a", acc_fg="#ffffff", acc2="#ffc145"),
     "Spotify": dict(bg="#121212", side="#000000", panel="#181818", card="#222224", hover="#2c2c2f",
                     fg="#f4f4f5", muted="#a1a1aa", acc="#1ed760", acc_fg="#000000"),
     "Discord": dict(bg="#313338", side="#1e1f22", panel="#2b2d31", card="#383a40", hover="#43454c",
@@ -54,6 +59,162 @@ THEMES = {
 }
 RED, ORANGE, GREEN = "#ff5a5f", "#ffb020", "#2fd27a"
 FONT = "Segoe UI"
+FONT_H = "Segoe UI"       # Ueberschriften (wird beim Start auf "Segoe UI Variable Display" gesetzt, falls vorhanden)
+
+
+def _mix(c1, c2, t):
+    """Farbe zwischen c1 und c2 mischen (t=0 -> c1, t=1 -> c2)."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def rrect(cv, x1, y1, x2, y2, r, **kw):
+    """Abgerundetes Rechteck auf einem Canvas."""
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+           x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    return cv.create_polygon(pts, smooth=True, splinesteps=12, **kw)
+
+
+class RButton(tk.Canvas):
+    """Runder Knopf (Pille) mit Hover-Effekt. kind: accent | normal | ghost | danger"""
+
+    def __init__(self, parent, text, cmd, T, kind="normal", small=False, width=None, fill_x=False, anchor="center",
+                 font_size=None, fg=None, bgcol=None):
+        pbg = parent["bg"]
+        self.T, self.cmd, self.kind, self.small, self.fill_x, self.anchor = T, cmd, kind, small, fill_x, anchor
+        self._text, self._fg, self._bgcol = text, fg, bgcol
+        self.font = tkfont.Font(family=FONT, size=font_size or (9 if small else 10), weight="bold")
+        self.h = 28 if small else 36
+        self.fixed_w = width
+        w = width * 8 if width else self.font.measure(text) + (24 if small else 34)
+        super().__init__(parent, width=w, height=self.h, bg=pbg, highlightthickness=0, bd=0, cursor="hand2")
+        self.hover = self.down = False
+        self.bind("<Enter>", lambda e: self._set(hover=True))
+        self.bind("<Leave>", lambda e: self._set(hover=False, down=False))
+        self.bind("<ButtonPress-1>", lambda e: self._set(down=True))
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Configure>", lambda e: self.draw())
+        self.draw()
+
+    def _set(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+        self.draw()
+
+    def _release(self, e):
+        was = self.down
+        self._set(down=False)
+        if was and 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height() and self.cmd:
+            self.cmd()
+
+    def colors(self):
+        T = self.T
+        if self._bgcol:
+            base, fg = self._bgcol, self._fg or T["fg"]
+        elif self.kind == "accent":
+            base, fg = T["acc"], T["acc_fg"]
+        elif self.kind == "ghost":
+            base, fg = None, self._fg or T["fg"]
+        elif self.kind == "danger":
+            base, fg = "#e5484d", "#ffffff"
+        else:
+            base, fg = T["card"], self._fg or T["fg"]
+        if base is None:
+            fill = T["hover"] if self.hover else None
+        else:
+            fill = _mix(base, "#ffffff", 0.12) if self.hover else base
+            if self.down:
+                fill = _mix(base, "#000000", 0.18)
+        return fill, fg
+
+    def draw(self):
+        try:
+            self.delete("all")
+            w = self.winfo_width() if self.fill_x else int(self["width"])
+            if w <= 1:
+                w = int(self["width"])
+            fill, fg = self.colors()
+            if fill:
+                rrect(self, 1, 1, w - 1, self.h - 1, self.h / 2 if self.kind != "nav" else 10, fill=fill, outline="")
+            x = 14 if self.anchor == "w" else w / 2
+            self.create_text(x, self.h / 2, text=self._text, fill=fg, font=self.font,
+                             anchor="w" if self.anchor == "w" else "center")
+        except tk.TclError:
+            pass
+
+    def configure(self, cnf=None, **kw):
+        redraw = False
+        for k in ("text", "fg", "bg_color"):
+            if k in kw:
+                v = kw.pop(k)
+                if k == "text":
+                    self._text = v
+                    if not self.fixed_w and not self.fill_x:
+                        kw["width"] = self.font.measure(v) + (24 if self.small else 34)
+                elif k == "fg":
+                    self._fg = v
+                else:
+                    self._bgcol = v
+                redraw = True
+        if "bg" in kw and not isinstance(kw["bg"], str):
+            kw.pop("bg")
+        if cnf or kw:
+            super().configure(cnf, **kw)
+        if redraw:
+            self.draw()
+    config = configure
+
+
+class RoundBox:
+    """Abgerundete Karte. Gibt einen Frame zurueck, in den man normal Widgets packt; pack/grid
+    des Frames wirken auf die runde Huelle."""
+
+    @staticmethod
+    def make(parent, fill, radius=16, pad=0, border=None):
+        cv = tk.Canvas(parent, bg=parent["bg"], highlightthickness=0, bd=0, height=10)
+        inner = tk.Frame(cv, bg=fill)
+        win = cv.create_window(pad, pad, window=inner, anchor="nw")
+
+        def redraw(e=None):
+            try:
+                w, h = cv.winfo_width(), cv.winfo_height()
+                cv.delete("bgr")
+                if border:
+                    rrect(cv, 0, 0, w, h, radius, fill=border, outline="", tags="bgr")
+                    rrect(cv, 1, 1, w - 1, h - 1, radius - 1, fill=fill, outline="", tags="bgr")
+                else:
+                    rrect(cv, 0, 0, w, h, radius, fill=fill, outline="", tags="bgr")
+                cv.tag_lower("bgr")
+                cv.itemconfigure(win, width=max(1, w - 2 * pad))
+            except tk.TclError:
+                pass
+
+        def sync(*a):
+            # Hoehe der Huelle an den Inhalt anpassen
+            try:
+                if not cv.winfo_exists():
+                    return
+                want = inner.winfo_reqheight() + 2 * pad
+                if int(cv["height"]) != want:
+                    cv.configure(height=want)
+            except tk.TclError:
+                pass
+
+        def on_cv(*a):
+            redraw()
+            sync()
+        inner.bind("<Configure>", sync, add="+")
+        cv.bind("<Configure>", on_cv, add="+")
+        for ms in (5, 80, 400, 1200):
+            cv.after(ms, sync)
+        inner.pack = cv.pack
+        inner.grid = cv.grid
+        inner.place = cv.place
+        inner.pack_forget = cv.pack_forget
+        inner.shell = cv
+        return inner
 
 
 def _lum(hexcol):
@@ -106,6 +267,316 @@ class Slider(tk.Canvas):
             pass
 
 
+def _win_style(win, clickthrough):
+    """Windows: Fenster ohne Taskleisten-Eintrag, ohne Fokus-Klau und optional klick-durchlaessig."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        hwnd = u.GetParent(win.winfo_id()) or win.winfo_id()
+        st = u.GetWindowLongW(hwnd, -20)
+        st |= 0x80000 | 0x80 | 0x08000000          # LAYERED | TOOLWINDOW | NOACTIVATE
+        st = (st | 0x20) if clickthrough else (st & ~0x20)   # TRANSPARENT = Klicks gehen durch
+        u.SetWindowLongW(hwnd, -20, st)
+    except Exception:
+        pass
+
+
+class OverlayManager:
+    """Overlay wie bei Discord: Widgets ueber dem Spiel. Strg+Shift+O = Bearbeiten-Modus
+    (verschieben, anpinnen, ausblenden). Angepinnte Widgets bleiben sichtbar und lassen Klicks durch."""
+
+    BG = "#0f1118"
+
+    def __init__(self, app):
+        self.app = app
+        self.edit = False
+        st = app.cfg.get("ov_widgets") or {}
+        sw = app.winfo_screenwidth()
+        defaults = {"music": (sw - 380, 40), "mic": (40, 40), "sounds": (40, 260), "lyrics": (sw // 2 - 260, 120)}
+        self.state = {}
+        for k, _ in App.OV_WIDGETS:
+            d = st.get(k, {})
+            x, y = defaults[k]
+            self.state[k] = dict(x=d.get("x", x), y=d.get("y", y), pinned=d.get("pinned", k == "music"),
+                                 show=d.get("show", True))
+        self.wins = {}
+        self.dim = None
+        self.bar = None
+        self.build()
+
+    def save(self):
+        for k, w in self.wins.items():
+            try:
+                self.state[k]["x"], self.state[k]["y"] = w.winfo_x(), w.winfo_y()
+            except tk.TclError:
+                pass
+        self.app.cfg["ov_widgets"] = self.state
+        self.app._save()
+
+    def close(self):
+        self.save()
+        for w in list(self.wins.values()) + [self.dim, self.bar]:
+            try:
+                if w is not None:
+                    w.destroy()
+            except tk.TclError:
+                pass
+        self.wins = {}
+
+    # ---------- Aufbau ----------
+    def build(self):
+        for w in self.wins.values():
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        self.wins = {}
+        for k, title in App.OV_WIDGETS:
+            if not self.state[k]["show"]:
+                continue
+            if not self.edit and not self.state[k]["pinned"]:
+                continue
+            self.wins[k] = self._make(k, title)
+
+    def _make(self, key, title):
+        app, T = self.app, self.app.T
+        w = tk.Toplevel(app)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.configure(bg=T["acc"] if self.edit else self.BG)
+        try:
+            w.attributes("-alpha", 0.96 if self.edit else 0.82)
+        except tk.TclError:
+            pass
+        st = self.state[key]
+        w.geometry(f"+{st['x']}+{st['y']}")
+        # im Bearbeiten-Modus: Rahmen in Akzentfarbe (wie Discords gestrichelter Rahmen) + Kopfzeile
+        body = tk.Frame(w, bg=self.BG, padx=12, pady=10)
+        body.pack(padx=2 if self.edit else 0, pady=2 if self.edit else 0)
+        if self.edit:
+            head = tk.Frame(body, bg=self.BG)
+            head.pack(fill="x", pady=(0, 6))
+            tk.Label(head, text=title, bg=self.BG, fg="#ffffff", font=(FONT, 9, "bold")).pack(side="left")
+            pin = tk.Label(head, text="📌", bg=T["acc"] if st["pinned"] else "#2a2d3a", fg="#ffffff",
+                           font=(FONT, 9), padx=6, cursor="hand2")
+            pin.pack(side="right", padx=(4, 0))
+            pin.bind("<Button-1>", lambda e, k=key: self.toggle_pin(k))
+            hide = tk.Label(head, text="✕", bg="#2a2d3a", fg="#ffffff", font=(FONT, 9), padx=6, cursor="hand2")
+            hide.pack(side="right")
+            hide.bind("<Button-1>", lambda e, k=key: self.toggle_show(k))
+            for wd in (head,) + tuple(x for x in head.winfo_children() if x not in (pin, hide)):
+                self._draggable(w, wd, key)
+        content = tk.Frame(body, bg=self.BG)
+        content.pack(fill="both")
+        getattr(self, "_w_" + key)(w, content)
+        if self.edit:
+            self._draggable(w, body, key)
+        w.update_idletasks()
+        _win_style(w, clickthrough=not self.edit)
+        return w
+
+    def _draggable(self, w, widget, key):
+        def start(e):
+            w._dx, w._dy = e.x_root - w.winfo_x(), e.y_root - w.winfo_y()
+
+        def drag(e):
+            x, y = e.x_root - w._dx, e.y_root - w._dy
+            w.geometry(f"+{x}+{y}")
+            self.state[key]["x"], self.state[key]["y"] = x, y
+        widget.bind("<Button-1>", start, add="+")
+        widget.bind("<B1-Motion>", drag, add="+")
+
+    def _lbl(self, parent, text="", size=9, bold=False, fg="#ffffff", **kw):
+        return tk.Label(parent, text=text, bg=self.BG, fg=fg, font=(FONT, size, "bold" if bold else "normal"), **kw)
+
+    # ---------- Widgets ----------
+    def _w_music(self, w, f):
+        app = self.app
+        top = tk.Frame(f, bg=self.BG)
+        top.pack(fill="x")
+        w.cov = tk.Label(top, bg=self.BG)
+        w.cov.pack(side="left")
+        tx = tk.Frame(top, bg=self.BG)
+        tx.pack(side="left", padx=10)
+        w.t = self._lbl(tx, "", 10, True, width=26, anchor="w")
+        w.t.pack(anchor="w")
+        w.s = self._lbl(tx, "", 8, fg="#8d93b5", anchor="w")
+        w.s.pack(anchor="w")
+        w.p = tk.Canvas(f, height=5, width=300, bg=self.BG, highlightthickness=0)
+        w.p.pack(fill="x", pady=(8, 2))
+        if self.edit:
+            ctl = tk.Frame(f, bg=self.BG)
+            ctl.pack(pady=(4, 0))
+            for txt, cmd in [("⏮", app.prev_track), ("⏯", app.play_pause), ("⏭", lambda: app.next_track(False)),
+                             ("■", app.engine.sfx.stop)]:
+                b = tk.Label(ctl, text=txt, bg="#22263a", fg="#ffffff", font=(FONT, 12), padx=12, cursor="hand2")
+                b.pack(side="left", padx=3)
+                b.bind("<Button-1>", lambda e, c=cmd: c())
+
+    def _w_mic(self, w, f):
+        w.m = self._lbl(f, "", 11, True)
+        w.m.pack(anchor="w")
+        w.lv = tk.Canvas(f, height=6, width=180, bg=self.BG, highlightthickness=0)
+        w.lv.pack(fill="x", pady=(6, 0))
+        w.cz = self._lbl(f, "", 8, fg="#8d93b5")
+        w.cz.pack(anchor="w", pady=(4, 0))
+
+    def _w_sounds(self, w, f):
+        app = self.app
+        snds = app.sounds[:8]
+        if not snds:
+            self._lbl(f, "Noch keine Sounds", 9, fg="#8d93b5").pack()
+            return
+        for i, s in enumerate(snds):
+            k = s.get("key")
+            txt = s["name"][:14] + (f"  ⌨{k}" if k else "")
+            b = tk.Label(f, text=txt, bg=tile_color(s["name"]), fg="#ffffff", font=(FONT, 8, "bold"),
+                         width=17, pady=6, cursor="hand2")
+            b.grid(row=i // 2, column=i % 2, padx=3, pady=3)
+            b.bind("<Button-1>", lambda e, n=i: app.play_sound(n))
+
+    def _w_lyrics(self, w, f):
+        w.l1 = self._lbl(f, "", 14, True, fg=self.app.T["acc2"] if "acc2" in self.app.T else "#22d3ee",
+                         wraplength=500, justify="center")
+        w.l1.pack()
+        w.l2 = self._lbl(f, "", 10, fg="#c8c9d6", wraplength=500, justify="center")
+        w.l2.pack()
+        w.lines, w.path = None, None
+
+    # ---------- Bearbeiten-Modus ----------
+    def set_edit(self, on):
+        self.save()
+        self.edit = on
+        app, T = self.app, self.app.T
+        for x in (self.dim, self.bar):
+            try:
+                if x is not None:
+                    x.destroy()
+            except tk.TclError:
+                pass
+        self.dim = self.bar = None
+        if on:
+            # Bildschirm abdunkeln wie bei Discord
+            d = tk.Toplevel(app)
+            d.overrideredirect(True)
+            d.attributes("-topmost", True)
+            try:
+                d.attributes("-alpha", 0.45)
+            except tk.TclError:
+                pass
+            d.configure(bg="#000000")
+            d.geometry(f"{app.winfo_screenwidth()}x{app.winfo_screenheight()}+0+0")
+            d.bind("<Button-1>", lambda e: None)
+            self.dim = d
+            # Werkzeugleiste oben in der Mitte
+            b = tk.Toplevel(app)
+            b.overrideredirect(True)
+            b.attributes("-topmost", True)
+            b.configure(bg="#0f1118")
+            fr = tk.Frame(b, bg="#0f1118", padx=12, pady=8)
+            fr.pack()
+            tk.Label(fr, text="Overlay bearbeiten", bg="#0f1118", fg="#ffffff", font=(FONT, 10, "bold")).pack(side="left", padx=(0, 12))
+            for k, title in App.OV_WIDGETS:
+                on_ = self.state[k]["show"]
+                lb = tk.Label(fr, text=title, bg=T["acc"] if on_ else "#2a2d3a", fg="#ffffff", font=(FONT, 9, "bold"),
+                              padx=10, pady=4, cursor="hand2")
+                lb.pack(side="left", padx=3)
+                lb.bind("<Button-1>", lambda e, kk=k: self.toggle_show(kk))
+            done = tk.Label(fr, text="✔ Fertig", bg="#2fd27a", fg="#04210f", font=(FONT, 9, "bold"), padx=12, pady=4,
+                            cursor="hand2")
+            done.pack(side="left", padx=(12, 0))
+            done.bind("<Button-1>", lambda e: self.set_edit(False))
+            tk.Label(fr, text="Strg+Shift+O", bg="#0f1118", fg="#8d93b5", font=(FONT, 8)).pack(side="left", padx=(10, 0))
+            b.update_idletasks()
+            b.geometry(f"+{(app.winfo_screenwidth() - b.winfo_reqwidth()) // 2}+18")
+            self.bar = b
+        self.build()
+        if on and self.bar:
+            self.bar.lift()
+
+    def toggle_pin(self, k):
+        self.state[k]["pinned"] = not self.state[k]["pinned"]
+        self.set_edit(True)
+
+    def toggle_show(self, k):
+        self.state[k]["show"] = not self.state[k]["show"]
+        self.set_edit(self.edit)
+
+    # ---------- laufend aktualisieren ----------
+    def tick(self):
+        app, T = self.app, self.app.T
+        w = self.wins.get("music")
+        if w is not None and w.winfo_exists():
+            if 0 <= app.current < len(app.playlist):
+                p = app.playlist[app.current]
+                nm = os.path.splitext(os.path.basename(p))[0]
+                w.t.config(text=nm[:30])
+                w.s.config(text=("▶ läuft" if app.player.playing else "⏸ pausiert") + (f" · {app.view}" if app.view else ""))
+                if getattr(w, "_cp", None) != p:
+                    w._cp = p
+                    img = app.cover_img(p, 44, nm)
+                    if img:
+                        w.cov.config(image=img)
+                        w.cov.image = img
+            else:
+                w.t.config(text="Nichts läuft")
+                w.s.config(text="F9 = Play · F10 = Weiter")
+            n, pos = app.player.length, app.player.pos
+            w.p.delete("all")
+            ww = max(10, w.p.winfo_width())
+            w.p.create_line(3, 3, ww - 3, 3, fill="#2a2d3a", width=4, capstyle="round")
+            if n:
+                w.p.create_line(3, 3, 3 + (ww - 6) * min(1, pos / n), 3, fill=T["acc"], width=4, capstyle="round")
+        w = self.wins.get("mic")
+        if w is not None and w.winfo_exists():
+            e = app.engine
+            on = app.mic_on.get() and not (e.ptt and not e.ptt_down)
+            w.m.config(text="🎙 Mikro an" if on else ("🔇 Push-to-Talk" if e.ptt and app.mic_on.get() else "🔇 Mikro aus"),
+                       fg="#2fd27a" if on else "#ff5a5f")
+            lvl = min(1.0, getattr(e.mic_proc, "level", 0) * 1.5) if hasattr(e, "mic_proc") else 0
+            w.lv.delete("all")
+            ww = max(10, w.lv.winfo_width())
+            w.lv.create_line(3, 3, ww - 3, 3, fill="#2a2d3a", width=5, capstyle="round")
+            w.lv.create_line(3, 3, 3 + (ww - 6) * lvl, 3, fill="#2fd27a", width=5, capstyle="round")
+            w.cz.config(text="🧼 Live-Zensur an" if e.mic_lc.enabled else "")
+        w = self.wins.get("lyrics")
+        if w is not None and w.winfo_exists():
+            kw = getattr(app, "kara", None)
+            if 0 <= app.current < len(app.playlist):
+                p = app.playlist[app.current]
+                src = (app.checks.get(p) or {}).get("source") or p
+                if w.path != src:
+                    w.path, w.lines = src, None
+                    w.l1.config(text="…")
+                    w.l2.config(text="")
+
+                    def work(path=src, ww=w):
+                        try:
+                            d = get_lyrics(path)
+                        except Exception:
+                            d = {}
+                        ww.lines = [tuple(x) for x in (d.get("synced") or [])]
+                    threading.Thread(target=work, daemon=True).start()
+                elif w.lines:
+                    t = app.player.song_time()
+                    i = -1
+                    for k, (tt, _) in enumerate(w.lines):
+                        if tt <= t + 0.15:
+                            i = k
+                        else:
+                            break
+                    clean = lambda s: BAD_RE.sub(lambda m: core.censor(m.group(0)), s)
+                    w.l1.config(text=clean(w.lines[i][1]) if i >= 0 else "♪")
+                    w.l2.config(text=clean(w.lines[i + 1][1]) if i + 1 < len(w.lines) else "")
+                elif w.lines == []:
+                    w.l1.config(text="Kein Songtext gefunden")
+            else:
+                w.l1.config(text="🎤 Songtext erscheint hier")
+                w.l2.config(text="")
+
+
 class App(tk.Tk):
     PROFILE_DEFAULTS = {
         "roblox": dict(music=100, boost=1, vopt=True, lock=True, duck=True, mic_vol=100, mic_on=True),
@@ -114,6 +585,15 @@ class App(tk.Tk):
 
     def __init__(self):
         super().__init__()
+        global FONT, FONT_H
+        try:
+            fams = set(tkfont.families(self))
+            if "Segoe UI Variable Display" in fams:
+                FONT_H = "Segoe UI Variable Display"
+            if "Segoe UI Variable Text" in fams:
+                FONT = "Segoe UI Variable Text"
+        except Exception:
+            pass
         self.title("CleanVC")
         self.geometry("1200x820")
         self.minsize(1050, 700)
@@ -173,7 +653,7 @@ class App(tk.Tk):
         if "--min" in sys.argv:
             self.after(300, self.iconify)
         if self.overlay_on.get():
-            self.after(1500, self.toggle_overlay)
+            self.after(1500, lambda: (self.toggle_overlay() if not getattr(self, "ovm", None) else None))
         if self.remote_on.get():
             self.after(2000, lambda: self.toggle_remote(quiet=True))
         if self.cfg.get("dc_on"):
@@ -209,7 +689,7 @@ class App(tk.Tk):
         self.cen_mode = V.StringVar(value="beep")          # beep | sound | silence
         self.cen_freq, self.cen_vol = V.DoubleVar(value=1000), V.DoubleVar(value=50)
         self.cen_sound = V.StringVar(value="")
-        self.theme_name = V.StringVar(value="Spotify")
+        self.theme_name = V.StringVar(value="Midnight")
         self.accent = ""
         self.app_sel = V.StringVar(value="")
         self.status_txt = V.StringVar(value="")
@@ -235,9 +715,12 @@ class App(tk.Tk):
                          ("cen_sound", self.cen_sound), ("theme", self.theme_name), ("target", self.target)]:
             if key in c:
                 var.set(c[key])
+        migrate = not c.get("ui3")
+        if migrate:                       # neues Design: einmalig auf "Midnight" umstellen
+            self.theme_name.set("Midnight")
         if self.theme_name.get() not in THEMES:
-            self.theme_name.set("Spotify")
-        self.accent = c.get("accent", "")
+            self.theme_name.set("Midnight")
+        self.accent = "" if migrate else c.get("accent", "")
         self.hear_beep.set(c.get("hear_beep", True))
         self.stable.set(c.get("stable", True))
         self.engine.stable = self.stable.get()
@@ -307,10 +790,11 @@ class App(tk.Tk):
     def _save(self):
         prof = dict(self.profiles)
         prof[self.target.get()] = self._collect_profile()
-        cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
+        cfg = dict(ui3=True, mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
-                   overlay_pos=getattr(self, "overlay_pos", None),
+                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}),
+                   remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
@@ -362,32 +846,95 @@ class App(tk.Tk):
         T = self.T
         fg = kw.pop("fg", None) or (T["muted"] if muted else T["fg"])
         kw.setdefault("anchor", "w")
+        fam = FONT_H if size >= 14 else FONT
         return tk.Label(parent, text=text, bg=bg or parent["bg"], fg=fg,
-                        font=(FONT, size, "bold" if bold else "normal"), **kw)
+                        font=(fam, size, "bold" if bold else "normal"), **kw)
 
     def btn(self, parent, text, cmd, accent=False, small=False, width=None, bg=None):
-        T = self.T
-        b0 = T["acc"] if accent else (bg or T["card"])
-        hov = T["acc"] if accent else T["hover"]
-        b = tk.Label(parent, text=text, bg=b0, fg=T["acc_fg"] if accent else T["fg"], cursor="hand2",
-                     font=(FONT, 9 if small else 10, "bold"), padx=10 if small else 14, pady=4 if small else 7)
-        if width:
-            b.config(width=width)
-        b.bind("<Button-1>", lambda e: cmd())
-        b.bind("<Enter>", lambda e: b.config(bg=hov if not accent else b0))
-        b.bind("<Leave>", lambda e: b.config(bg=b0))
-        return b
+        return RButton(parent, text, cmd, self.T, kind="accent" if accent else "normal", small=small,
+                       width=width, bgcol=bg if (bg and not accent) else None)
 
     def seg(self, parent, var, options, cmd=None, bg=None):
-        """Segment-Schalter (z. B. Aus | Boost | Mega-Boost)."""
+        """Pillen-Umschalter (z. B. Aus | Boost | Mega)."""
         T = self.T
-        f = tk.Frame(parent, bg=T["card"], padx=2, pady=2)
+        f = RoundBox.make(parent, T["card"], radius=18, pad=3)
+        row = tk.Frame(f, bg=T["card"])
+        row.pack()
+        btns = []
+
+        def paint(*a):
+            for val, b in btns:
+                try:
+                    on = var.get() == val
+                    b.kind = "accent" if on else "ghost"
+                    b._bgcol = None
+                    b.draw()
+                except tk.TclError:
+                    pass
+
+        def pick(val):
+            var.set(val)
+            paint()
+            if cmd:
+                cmd()
         for val, txt in options:
-            tk.Radiobutton(f, text=txt, value=val, variable=var, indicatoron=False, command=cmd,
-                           bg=T["card"], fg=T["fg"], selectcolor=T["acc"], activebackground=T["hover"],
-                           activeforeground=T["fg"], relief="flat", bd=0, padx=11, pady=4,
-                           font=(FONT, 9, "bold"), cursor="hand2", highlightthickness=0).pack(side="left", padx=1)
+            b = RButton(row, txt, lambda v=val: pick(v), T, kind="ghost", small=True)
+            b.pack(side="left")
+            btns.append((val, b))
+        tid = var.trace_add("write", paint)
+        row.bind("<Destroy>", lambda e: (var.trace_remove("write", tid) if e.widget is row else None))
+        paint()
+        f.shell.configure(width=sum(int(b["width"]) for _, b in btns) + 6)
         return f
+
+    def header(self, page, title, subtitle="", icon="♪"):
+        """Seitenkopf mit Farbverlauf. Gibt einen rechten Frame fuer Knoepfe zurueck."""
+        T = self.T
+        h = 118 if subtitle else 96
+        cv = tk.Canvas(page, height=h, bg=T["bg"], highlightthickness=0, bd=0)
+        cv.pack(fill="x", pady=(0, 14))
+        right = tk.Frame(cv, bg=T["bg"])
+
+        def draw(e=None):
+            w = max(200, cv.winfo_width())
+            cv.delete("g")
+            key = ("hdr", w, h, T["acc"], T.get("acc2", T["acc"]), T["bg"])
+            img = self.imgs.get(key)
+            if img is None and Image is not None:
+                a, b = T["acc"], T.get("acc2", _mix(T["acc"], "#ffffff", 0.3))
+                im = Image.new("RGB", (w, h), T["bg"])
+                px = im.load()
+                ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+                cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+                cg = [int(T["panel"][i:i + 2], 16) for i in (1, 3, 5)]
+                for x in range(w):
+                    t = x / w
+                    col = [ca[k] + (cb[k] - ca[k]) * t for k in range(3)]
+                    for y in range(h):
+                        f = 0.55 * (1 - t) ** 1.4 * (1 - 0.35 * y / h)
+                        px[x, y] = tuple(int(cg[k] + (col[k] - cg[k]) * f) for k in range(3))
+                mask = Image.new("L", (w, h), 0)
+                ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=22, fill=255)
+                bgc = Image.new("RGB", (w, h), tuple(int(T["bg"][i:i + 2], 16) for i in (1, 3, 5)))
+                bgc.paste(im, (0, 0), mask)
+                img = ImageTk.PhotoImage(bgc)
+                self.imgs[key] = img
+            if img is not None:
+                cv.create_image(0, 0, image=img, anchor="nw", tags="g")
+            cv.create_oval(22, h / 2 - 26, 74, h / 2 + 26, fill=_mix(T["acc"], "#000000", 0.15), outline="", tags="g")
+            cv.create_text(48, h / 2, text=icon, fill="#ffffff", font=(FONT, 20, "bold"), tags="g")
+            cv.create_text(92, h / 2 - (12 if subtitle else 0), text=title, fill="#ffffff", anchor="w",
+                           font=(FONT_H, 24, "bold"), tags="g")
+            if subtitle:
+                cv.create_text(93, h / 2 + 20, text=subtitle, fill=_mix("#ffffff", T["muted"], 0.4), anchor="w",
+                               font=(FONT, 9), tags="g", width=max(200, w - 480))
+            cv.tag_lower("g")
+            cv.coords(rw, w - 20, h / 2)
+            right.configure(bg=_mix(T["panel"], T.get("acc2", T["acc"]), 0.10))
+        rw = cv.create_window(0, 0, window=right, anchor="e")
+        cv.bind("<Configure>", draw)
+        right.configure(bg=T["bg"])
+        return right
 
     def toggle(self, parent, text, var, cmd=None):
         T = self.T
@@ -406,11 +953,11 @@ class App(tk.Tk):
         val.pack(side="left")
         return row
 
-    def card(self, parent, title=None, pad=14):
+    def card(self, parent, title=None, pad=16):
         T = self.T
-        c = tk.Frame(parent, bg=T["panel"], padx=pad, pady=pad)
+        c = RoundBox.make(parent, T["panel"], radius=18, pad=pad)
         if title:
-            self.lbl(c, title, 11, bold=True).pack(anchor="w", pady=(0, 8))
+            self.lbl(c, title, 11, bold=True).pack(anchor="w", pady=(0, 10))
         return c
 
     def scroll_area(self, parent):
@@ -428,11 +975,21 @@ class App(tk.Tk):
 
         def wheel(e):
             cv.yview_scroll(int(-e.delta / 120) if e.delta else (1 if e.num == 5 else -1), "units")
+        def leave(e):
+            try:      # nur abmelden, wenn die Maus den Bereich wirklich verlassen hat (nicht beim Wechsel in eine Karte)
+                x, y = cv.winfo_pointerxy()
+                if cv.winfo_rootx() <= x < cv.winfo_rootx() + cv.winfo_width() and \
+                        cv.winfo_rooty() <= y < cv.winfo_rooty() + cv.winfo_height():
+                    return
+            except tk.TclError:
+                pass
+            cv.unbind_all("<MouseWheel>")
+            cv.unbind_all("<Button-4>")
+            cv.unbind_all("<Button-5>")
         for w in (cv, inner):
             w.bind("<Enter>", lambda e: (cv.bind_all("<MouseWheel>", wheel), cv.bind_all("<Button-4>", wheel),
                                          cv.bind_all("<Button-5>", wheel)))
-            w.bind("<Leave>", lambda e: (cv.unbind_all("<MouseWheel>"), cv.unbind_all("<Button-4>"),
-                                         cv.unbind_all("<Button-5>")))
+            w.bind("<Leave>", leave)
         outer.canvas = cv
         return outer, inner
 
@@ -482,8 +1039,8 @@ class App(tk.Tk):
     # ═════════════════════════════ Oberfläche ═════════════════════════════
     def _build_ui(self):
         for w in self.winfo_children():
-            if isinstance(w, tk.Toplevel) and (w is getattr(self, "ov", None) or w is getattr(self, "kara", None)):
-                continue      # Overlay/Karaoke offen lassen
+            if isinstance(w, tk.Toplevel):
+                continue      # Overlay, Karaoke & Dialoge offen lassen
             w.destroy()
         self.imgs = {}
         T = self.T
@@ -513,60 +1070,86 @@ class App(tk.Tk):
         T = self.T
         for n, b in self.nav.items():
             on = n == name
-            b.config(bg=T["card"] if on else T["side"], fg=T["fg"] if on else T["muted"])
-            b.marker.config(bg=T["acc"] if on else T["side"])
+            b.kind = "nav"
+            b._bgcol = _mix(T["acc"], T["side"], 0.72) if on else None
+            b._fg = "#ffffff" if on else T["muted"]
+            if not on:
+                b.kind = "ghost"
+            b.draw()
 
     def _build_sidebar(self, body):
         T = self.T
-        sb = tk.Frame(body, bg=T["side"], width=230)
+        sb = tk.Frame(body, bg=T["side"], width=236)
         sb.pack(side="left", fill="y")
         sb.pack_propagate(False)
         head = tk.Frame(sb, bg=T["side"])
-        head.pack(fill="x", padx=18, pady=(20, 18))
-        logo = tk.Canvas(head, width=34, height=34, bg=T["side"], highlightthickness=0)
-        logo.create_oval(2, 2, 32, 32, fill=T["acc"], outline="")
-        logo.create_text(17, 17, text="♪", fill=T["acc_fg"], font=(FONT, 14, "bold"))
+        head.pack(fill="x", padx=18, pady=(22, 20))
+        logo = tk.Canvas(head, width=40, height=40, bg=T["side"], highlightthickness=0)
+        a2 = T.get("acc2", _mix(T["acc"], "#ffffff", 0.35))
+        for k in range(12):             # kleiner Farbverlauf im Logo
+            logo.create_oval(2 + k, 2 + k, 38 - k, 38 - k, fill=_mix(T["acc"], a2, k / 11), outline="")
+        logo.create_text(20, 20, text="♪", fill="#ffffff", font=(FONT, 15, "bold"))
         logo.pack(side="left")
-        self.lbl(head, "CleanVC", 16, bold=True).pack(side="left", padx=10)
+        tt = tk.Frame(head, bg=T["side"])
+        tt.pack(side="left", padx=10)
+        self.lbl(tt, "CleanVC", 16, bold=True, bg=T["side"]).pack(anchor="w")
+        self.lbl(tt, f"Version {VERSION}", 7, muted=True, bg=T["side"]).pack(anchor="w")
+        self.lbl(sb, "MENÜ", 7, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=22, pady=(0, 6))
         self.nav = {}
-        for key, txt in [("music", "🎵   Musik"), ("sounds", "🔊   Soundboard"), ("mic", "🎙   Mikrofon"),
-                         ("app", "🎧   App-Sound"), ("settings", "⚙   Einstellungen")]:
-            row = tk.Frame(sb, bg=T["side"])
-            row.pack(fill="x", padx=10, pady=1)
-            mk = tk.Frame(row, bg=T["side"], width=4)
-            mk.pack(side="left", fill="y")
-            b = tk.Label(row, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 11, "bold"), anchor="w",
-                         padx=14, pady=10, cursor="hand2")
-            b.pack(side="left", fill="x", expand=True)
-            b.marker = mk
-            b.bind("<Button-1>", lambda e, k=key: self.show(k))
+        for key, txt in [("music", "🎵    Musik"), ("sounds", "🔊    Soundboard"), ("mic", "🎙    Mikrofon"),
+                         ("app", "🎧    App-Sound"), ("settings", "⚙    Einstellungen")]:
+            b = RButton(sb, txt, lambda k=key: self.show(k), T, kind="ghost", fill_x=True, anchor="w", font_size=10,
+                        fg=T["muted"])
+            b.h = 40
+            b.configure(height=40)
+            b.pack(fill="x", padx=12, pady=1)
             self.nav[key] = b
-        tk.Frame(sb, bg=T["card"], height=1).pack(fill="x", padx=18, pady=16)
-        self.lbl(sb, "ICH SPIELE GERADE AUF", 8, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=20)
-        tg = tk.Frame(sb, bg=T["side"])
-        tg.pack(fill="x", padx=18, pady=(6, 4))
-        for val, txt in [("roblox", "🎮  Roblox"), ("discord", "💬  Discord")]:
-            tk.Radiobutton(tg, text=txt, value=val, variable=self.target, indicatoron=False, command=self._switch_target,
-                           bg=T["card"], fg=T["fg"], selectcolor=T["acc"] if val == "roblox" else "#5865f2",
-                           activebackground=T["hover"], activeforeground=T["fg"], relief="flat", bd=0, pady=7,
-                           font=(FONT, 10, "bold"), cursor="hand2", highlightthickness=0).pack(fill="x", pady=2)
+        tk.Frame(sb, bg=_mix(T["side"], T["fg"], 0.08), height=1).pack(fill="x", padx=20, pady=16)
+        self.lbl(sb, "ICH SPIELE GERADE AUF", 7, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=22)
+        tg = RoundBox.make(sb, T["panel"], radius=14, pad=4)
+        tg.pack(fill="x", padx=14, pady=(8, 4))
+        tbtn = {}
+
+        def paint_target(*a):
+            for val, b in tbtn.items():
+                on = self.target.get() == val
+                b._bgcol = (T["acc"] if val == "roblox" else "#5865f2") if on else None
+                b.kind = "accent" if on else "ghost"
+                b._fg = "#ffffff" if on else T["muted"]
+                b.draw()
+
+        def pick(val):
+            self.target.set(val)
+            paint_target()
+            self._switch_target()
+        trow = tk.Frame(tg, bg=T["panel"])
+        trow.pack(fill="x")
+        for val, txt in [("roblox", "🎮 Roblox"), ("discord", "💬 Discord")]:
+            b = RButton(trow, txt, lambda v=val: pick(v), T, kind="ghost", small=True, fill_x=True)
+            b.pack(side="left", fill="x", expand=True)
+            tbtn[val] = b
+        paint_target()
         self.target_hint = self.lbl(sb, "", 8, muted=True, bg=T["side"], wraplength=190, justify="left")
         self.target_hint.pack(anchor="w", padx=20, pady=(2, 0))
         bottom = tk.Frame(sb, bg=T["side"])
         bottom.pack(side="bottom", fill="x", padx=18, pady=16)
         self.conn_lbl = self.lbl(bottom, "● Verbindung aus", 9, bold=True, bg=T["side"], fg=RED)
         self.conn_lbl.pack(anchor="w")
-        self.meter = tk.Canvas(bottom, height=6, bg=T["card"], highlightthickness=0)
+        self.meter = tk.Canvas(bottom, height=6, bg=_mix(T["side"], T["fg"], 0.08), highlightthickness=0)
         self.meter.pack(fill="x", pady=(6, 10))
-        hk = "F7 Zurück · F9 Play/Pause\nF10 Weiter · F8 Mikro" if keyboard else "Hotkeys aus (Paket fehlt)"
+        km = self.keymap()
+        nice = lambda k: (km.get(k) or "–").upper()
+        hk = (f"{nice('prev')} Zurück · {nice('play')} Play/Pause\n{nice('next')} Weiter · {nice('mic')} Mikro"
+              if keyboard else "Hotkeys aus (Paket fehlt)")
         self.lbl(bottom, hk, 8, muted=True, bg=T["side"], justify="left").pack(anchor="w")
 
     def _build_playerbar(self, root):
         T = self.T
-        bar = tk.Frame(root, bg=T["side"], height=92)
+        bar = tk.Frame(root, bg=T["side"], height=96)
         bar.pack(side="bottom", fill="x")
         bar.pack_propagate(False)
-        tk.Frame(root, bg=T["card"], height=1).pack(side="bottom", fill="x")
+        self.pb_bar, self._pb_bg = bar, T["side"]
+        tk.Frame(root, bg=_mix(T["side"], T["acc"], 0.35), height=1).pack(side="bottom", fill="x")
         left = tk.Frame(bar, bg=T["side"], width=330)
         left.pack(side="left", fill="y", padx=(16, 0))
         left.pack_propagate(False)
@@ -615,7 +1198,7 @@ class App(tk.Tk):
             b.pack(side="left")
             if txt == "⇄":
                 self.shuf_btn = b
-        self.play_btn = tk.Canvas(ctr, width=40, height=40, bg=T["side"], highlightthickness=0, cursor="hand2")
+        self.play_btn = tk.Canvas(ctr, width=44, height=44, bg=T["side"], highlightthickness=0, cursor="hand2")
         self.play_btn.pack(side="left", padx=10)
         self.play_btn.bind("<Button-1>", lambda e: self.play_pause())
         for txt, cmd in [("⏭", lambda: self.next_track(False)), ("↻", self._toggle_loop)]:
@@ -641,12 +1224,14 @@ class App(tk.Tk):
         T = self.T
         c = self.play_btn
         c.delete("all")
-        c.create_oval(2, 2, 38, 38, fill=T["fg"], outline="")
+        a2 = T.get("acc2", _mix(T["acc"], "#ffffff", 0.35))
+        for k in range(10):           # Play-Knopf mit Farbverlauf
+            c.create_oval(1 + k * 0.6, 1 + k * 0.6, 43 - k * 0.6, 43 - k * 0.6, fill=_mix(T["acc"], a2, k / 9), outline="")
         if self.player.playing:
-            c.create_rectangle(14, 12, 18, 28, fill=T["side"], outline="")
-            c.create_rectangle(22, 12, 26, 28, fill=T["side"], outline="")
+            rrect(c, 15, 13, 20, 31, 2, fill="#ffffff", outline="")
+            rrect(c, 24, 13, 29, 31, 2, fill="#ffffff", outline="")
         else:
-            c.create_polygon(16, 11, 16, 29, 29, 20, fill=T["side"], outline="")
+            c.create_polygon(18, 12, 18, 32, 32, 22, fill="#ffffff", outline="", smooth=False)
         self._play_state = self.player.playing
 
     def _refresh_mode_btns(self):
@@ -674,22 +1259,58 @@ class App(tk.Tk):
         if img:
             self.pb_cover.config(image=img)
             self.pb_cover.image = img
+        self._tint_playerbar()
+
+    def _tint_playerbar(self):
+        """Player-Leiste bekommt einen Hauch der Cover-Farbe (wie bei Spotify)."""
+        T = self.T
+        col = None
+        if Image is not None and 0 <= self.current < len(self.playlist):
+            cf = core._cover_file(self.playlist[self.current])
+            if os.path.exists(cf):
+                try:
+                    im = Image.open(cf).convert("RGB").resize((24, 24))
+                    px = list(im.getdata())
+                    px.sort(key=lambda p: max(p) - min(p), reverse=True)   # die buntesten Pixel
+                    top = px[:120]
+                    col = "#%02x%02x%02x" % tuple(sum(p[k] for p in top) // len(top) for k in range(3))
+                except Exception:
+                    col = None
+        new = _mix(T["side"], col, 0.28) if col else T["side"]
+        old = getattr(self, "_pb_bg", T["side"])
+        if new == old:
+            return
+
+        def walk(w):
+            for ch in w.winfo_children():
+                try:
+                    if str(ch.cget("bg")) == old:
+                        ch.configure(bg=new)
+                except tk.TclError:
+                    pass
+                walk(ch)
+        try:
+            if self.pb_bar.cget("bg") == old:
+                self.pb_bar.configure(bg=new)
+            walk(self.pb_bar)
+        except tk.TclError:
+            return
+        self._pb_bg = new
+        self._draw_play()
 
     # ───────────── Seite: Musik ─────────────
     def _page_music(self, page):
         T = self.T
-        top = tk.Frame(page, bg=T["bg"])
-        top.pack(fill="x")
-        self.lbl(top, "Musik", 22, bold=True).pack(side="left")
-        self.lock_btn = tk.Label(top, cursor="hand2", font=(FONT, 9, "bold"), padx=12, pady=6)
-        self.lock_btn.pack(side="right")
-        self.auto_btn = tk.Label(top, cursor="hand2", font=(FONT, 9, "bold"), padx=12, pady=6)
-        self.auto_btn.pack(side="right", padx=6)
-        self.auto_btn.bind("<Button-1>", lambda e: (self.auto_censor.set(not self.auto_censor.get()), self._auto_changed()))
-        self.lock_btn.bind("<Button-1>", lambda e: (self.lock.set(not self.lock.get()), self._lock_changed()))
+        top = self.header(page, "Musik", "Deine Songs, Playlisten und YouTube-Downloads – sauber für Roblox & Discord.", "♪")
+        self.auto_btn = RButton(top, "🧼  Auto-Zensur", lambda: (self.auto_censor.set(not self.auto_censor.get()),
+                                                               self._auto_changed()), T, small=True)
+        self.auto_btn.pack(side="left", padx=4)
+        self.lock_btn = RButton(top, "🔒  Jugendschutz", lambda: (self.lock.set(not self.lock.get()), self._lock_changed()),
+                                T, small=True)
+        self.lock_btn.pack(side="left", padx=4)
         # Suche / YouTube
-        sr = tk.Frame(page, bg=T["panel"], padx=10, pady=10)
-        sr.pack(fill="x", pady=(14, 10))
+        sr = RoundBox.make(page, T["panel"], radius=18, pad=10)
+        sr.pack(fill="x", pady=(0, 12))
         ent = tk.Entry(sr, textvariable=self.yt_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
                        relief="flat", font=(FONT, 10), highlightthickness=0)
         ent.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
@@ -781,10 +1402,8 @@ class App(tk.Tk):
         for n in names[:9]:
             on = n == self.view
             txt = "🎵 Alle Songs" if n is None else f"{n}  ·  {len(self.playlists[n])}"
-            b = tk.Label(self.chip_row, text=txt, bg=T["fg"] if on else T["card"], fg=T["bg"] if on else T["fg"],
-                         font=(FONT, 9, "bold"), padx=14, pady=6, cursor="hand2")
+            b = RButton(self.chip_row, txt, lambda v=n: self.set_view(v), T, kind="accent" if on else "normal", small=True)
             b.pack(side="left", padx=(0, 6))
-            b.bind("<Button-1>", lambda e, v=n: self.set_view(v))
             if n is not None:
                 b.bind("<Button-3>", lambda e, v=n: self._view_menu(e, v))
         if len(names) > 9:
@@ -1190,78 +1809,60 @@ class App(tk.Tk):
             w.k_cur.config(text=get(i) or "♪")
             w.k_next.config(text=get(i + 1))
 
-    # ───────────── Overlay (kleines Fenster ueber dem Spiel) ─────────────
+    # ───────────── Overlay wie bei Discord (Widgets ueber dem Spiel) ─────────────
+    OV_WIDGETS = [("music", "🎵 Musik"), ("mic", "🎙 Mikro"), ("sounds", "🔊 Soundboard"), ("lyrics", "🎤 Songtext")]
+
     def toggle_overlay(self):
-        ov = getattr(self, "ov", None)
-        if ov is not None and ov.winfo_exists():
-            try:
-                self.overlay_pos = [ov.winfo_x(), ov.winfo_y()]
-            except Exception:
-                pass
-            ov.destroy()
-            self.ov = None
+        """Overlay an/aus (Schalter in Extras)."""
+        if getattr(self, "ovm", None):
+            self.ovm.close()
+            self.ovm = None
             self.overlay_on.set(False)
-            self._save()
-            return
-        self.overlay_on.set(True)
-        ov = tk.Toplevel(self)
-        ov.overrideredirect(True)
-        ov.attributes("-topmost", True)
-        try:
-            ov.attributes("-alpha", 0.88)
-        except Exception:
-            pass
-        ov.configure(bg="#101117")
-        x, y = self.overlay_pos or (40, 40)
-        ov.geometry(f"+{x}+{y}")
-        fr = tk.Frame(ov, bg="#101117", padx=10, pady=6)
-        fr.pack()
-        ov.t = tk.Label(fr, text="", bg="#101117", fg="#ffffff", font=(FONT, 9, "bold"), width=34, anchor="w")
-        ov.t.grid(row=0, column=0, columnspan=5, sticky="w")
-        for col, (txt, cmd) in enumerate([("⏮", self.prev_track), ("⏯", self.play_pause),
-                                          ("⏭", lambda: self.next_track(False)),
-                                          ("■", self.engine.sfx.stop), ("✕", self.toggle_overlay)]):
-            b = tk.Label(fr, text=txt, bg="#101117", fg="#1ed760" if txt != "✕" else "#777", font=(FONT, 13),
-                         padx=8, cursor="hand2")
-            b.grid(row=1, column=col)
-            b.bind("<Button-1>", lambda e, c=cmd: c())
-        ov.m = tk.Label(fr, text="", bg="#101117", fg="#8a8ca0", font=(FONT, 8))
-        ov.m.grid(row=2, column=0, columnspan=5, sticky="w")
-
-        def start(e):
-            ov._dx, ov._dy = e.x_root - ov.winfo_x(), e.y_root - ov.winfo_y()
-
-        def drag(e):
-            ov.geometry(f"+{e.x_root - ov._dx}+{e.y_root - ov._dy}")
-            self.overlay_pos = [e.x_root - ov._dx, e.y_root - ov._dy]
-        for w in (fr, ov.t, ov.m):
-            w.bind("<Button-1>", start)
-            w.bind("<B1-Motion>", drag)
-        self.ov = ov
+        else:
+            self.ovm = OverlayManager(self)
+            self.overlay_on.set(True)
+            if not any(v.get("pinned") for v in self.ovm.state.values()):
+                self.ovm.set_edit(True)      # beim ersten Mal gleich den Bearbeiten-Modus zeigen
         self._save()
 
+    def overlay_edit(self):
+        if not getattr(self, "ovm", None):
+            self.toggle_overlay()
+        if self.ovm:
+            self.ovm.set_edit(not self.ovm.edit)
+
     def _overlay_tick(self):
-        ov = getattr(self, "ov", None)
-        if ov is None or not ov.winfo_exists():
-            return
-        if 0 <= self.current < len(self.playlist):
-            nm = os.path.splitext(os.path.basename(self.playlist[self.current]))[0]
-            ov.t.config(text=("▶ " if self.player.playing else "⏸ ") + nm[:40])
-        else:
-            ov.t.config(text="CleanVC – nichts läuft")
-        ov.m.config(text=("🎙 an" if self.mic_on.get() else "🔇 Mikro aus") + "  ·  F7/F9/F10 steuern  ·  ziehen = verschieben")
+        if getattr(self, "ovm", None):
+            self.ovm.tick()
 
     # ───────────── Handy-Fernbedienung ─────────────
-    def _remote_state(self):
+    def _remote_vis(self):
         vis = self._visible()
+        return vis if vis else list(range(len(self.playlist)))
+
+    def _remote_cover(self, i):
+        try:
+            vis = self._remote_vis()
+            return core._cover_file(self.playlist[vis[int(i)]])
+        except Exception:
+            return None
+
+    def _remote_state(self):
+        vis = self._remote_vis()
         cur = vis.index(self.current) if self.current in vis else -1
         songs = [dict(n=os.path.splitext(os.path.basename(self.playlist[k]))[0][:60],
-                      locked=bool(self.lock.get() and self._is_explicit(k))) for k in vis]
+                      locked=bool(self.lock.get() and self._is_explicit(k)),
+                      d=fmt(self.durs[self.playlist[k]]) if self.durs.get(self.playlist[k]) else "") for k in vis]
         title = os.path.splitext(os.path.basename(self.playlist[self.current]))[0] \
             if 0 <= self.current < len(self.playlist) else ""
         sounds = [x["name"][:30] for x in self.sounds]
-        return dict(title=title, playing=bool(self.player.playing), vol=int(self.vol_music.get()), cur=cur,
-                    songs=songs, sounds=sounds, sig=f"{len(vis)}-{len(sounds)}-{self.view}")
+        pl = self.player
+        return dict(title=title, playing=bool(pl.playing), vol=int(self.vol_music.get()), cur=cur,
+                    songs=songs, sounds=sounds, sig=f"{len(vis)}-{len(sounds)}-{self.view}",
+                    pos=round(pl.song_time(), 1) if pl.data is not None else 0,
+                    len=round(pl.t0 + pl.length / SR, 1) if pl.data is not None else 0,
+                    mic=bool(self.mic_on.get()), shuffle=bool(self.shuffle.get()), loop=bool(self.loop.get()),
+                    view=self.view or "Alle Songs")
 
     def toggle_remote(self, quiet=False):
         if extras is None:
@@ -1278,7 +1879,8 @@ class App(tk.Tk):
             def get_state():
                 return state["v"]
             self._remote_cache = state
-            self.remote = extras.Remote(get_state, lambda c, v: self.hotq.put(("remote", (c, v))))
+            self.remote = extras.Remote(get_state, lambda c, v: self.hotq.put(("remote", (c, v))),
+                                        get_cover=self._remote_cover)
             if self.cfg.get("remote_key"):
                 self.remote.key = self.cfg["remote_key"]
             self.cfg["remote_key"] = self.remote.key
@@ -1299,9 +1901,20 @@ class App(tk.Tk):
         if not on:
             lbl.config(text="aus")
             self.remote_qr.config(image="")
+            self.remote_show.pack_forget()
+            self.remote_copy.pack_forget()
+            return
+        # Adresse (IP) wird nie angezeigt – wichtig, wenn du streamst. QR-Code nur auf Klick für 30 s.
+        lbl.config(text="✅ Läuft. Die Adresse ist versteckt (sicher beim Streamen).\n"
+                        "Zum Verbinden kurz den QR-Code zeigen und mit dem Handy scannen.")
+        self.remote_qr.config(image="")
+        self.remote_show.pack(anchor="w", pady=(8, 4))
+        self.remote_copy.pack(anchor="w")
+
+    def _remote_reveal(self):
+        if not (getattr(self, "remote", None) and self.remote.httpd):
             return
         url = self.remote.url
-        lbl.config(text=url)
 
         def work():
             try:
@@ -1310,6 +1923,13 @@ class App(tk.Tk):
             except Exception:
                 pass
         threading.Thread(target=work, daemon=True).start()
+        self.after(30000, lambda: self.remote_qr.config(image="") if self.remote_qr.winfo_exists() else None)
+
+    def _remote_copy(self):
+        if getattr(self, "remote", None) and self.remote.httpd:
+            self.clipboard_clear()
+            self.clipboard_append(self.remote.url)
+            self.status_txt.set("📋 Link kopiert – nicht in den Stream-Chat schicken 😉")
 
     # ───────────── Spotify-Import & Sound-Pack ─────────────
     def spotify_import(self):
@@ -1345,12 +1965,27 @@ class App(tk.Tk):
     def _set_extra(self, col):
         T = self.T
         box = self.section(col, "Beim Zocken")
-        r = self.setting_row(box, "🎮 Overlay", "Kleines Fenster über dem Spiel: Song, Weiter/Pause, Sounds stoppen. "
-                             "Klappt, wenn Roblox im Fenster- oder randlosen Modus läuft.")
+        r = self.setting_row(box, "🎮 Overlay (wie bei Discord)", "Widgets über dem Spiel: Musik, Mikro, Soundboard, Songtext. "
+                             "Strg+Shift+O = Bearbeiten (verschieben, 📌 anpinnen, ausblenden). Angepinnte Widgets bleiben "
+                             "sichtbar und Klicks gehen durch. Roblox im Fenster- oder randlosen Modus.")
         self.switch(r, self.overlay_on, lambda: (self.overlay_on.set(not self.overlay_on.get()), self.toggle_overlay())).pack()
+        r = self.setting_row(box, "Overlay bearbeiten", "Öffnet den Bearbeiten-Modus (geht auch mit Strg+Shift+O im Spiel).")
+        self.btn(r, "✏ Bearbeiten", self.overlay_edit, small=True).pack()
         r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
                              last=True)
         self.switch(r, self.autostart, self.autostart_changed).pack()
+        box = self.section(col, "⌨ Tastenkürzel")
+        km = self.keymap()
+        for i, (act, label, _) in enumerate(self.KEY_ACTIONS):
+            r = self.setting_row(box, label, "Funktioniert auch im Spiel." if i == 0 else None)
+            if km.get(act):
+                self.btn(r, "✕", lambda a=act: self.clear_action_key(a), small=True).pack(side="right", padx=(6, 0))
+            self.btn(r, (km.get(act) or "keine Taste").upper(), lambda a=act, l=label: self.set_action_key(a, l),
+                     accent=bool(km.get(act)), small=True).pack(side="right")
+        r = self.setting_row(box, "Push-to-Talk-Taste", "Einschalten unter Ton & Mikro.")
+        self.btn(r, (self.ptt_key.get() or "keine").upper(), self.set_ptt_key, small=True).pack()
+        r = self.setting_row(box, "Alles zurücksetzen", "F7, F8, F9, F10 und Strg+Shift+O wie am Anfang.", last=True)
+        self.btn(r, "Zurücksetzen", self.reset_keys, small=True).pack()
         box = self.section(col, "📱 Handy-Fernbedienung")
         r = self.setting_row(box, "Fernbedienung", "Handy muss im selben WLAN sein. QR-Code mit der Handy-Kamera scannen. "
                              "Beim ersten Mal fragt Windows evtl. nach der Firewall → „Zulassen“.")
@@ -1360,8 +1995,12 @@ class App(tk.Tk):
         qr.pack(fill="x", padx=18, pady=(0, 12))
         self.remote_qr = tk.Label(qr, bg=T["panel"])
         self.remote_qr.pack(side="left")
-        self.remote_lbl = self.lbl(qr, "aus", 9, muted=True, bg=T["panel"], wraplength=360, justify="left")
-        self.remote_lbl.pack(side="left", padx=14)
+        side = tk.Frame(qr, bg=T["panel"])
+        side.pack(side="left", padx=14)
+        self.remote_lbl = self.lbl(side, "aus", 9, muted=True, bg=T["panel"], wraplength=360, justify="left")
+        self.remote_lbl.pack(anchor="w")
+        self.remote_show = self.btn(side, "👁 QR-Code zeigen (30 s)", self._remote_reveal, small=True)
+        self.remote_copy = self.btn(side, "📋 Link kopieren", self._remote_copy, small=True)
         self._refresh_remote_ui()
         box = self.section(col, "🎧 Spotify-Playlist importieren")
         r = tk.Frame(box, bg=T["panel"])
@@ -1407,7 +2046,7 @@ class App(tk.Tk):
         T = self.T
         on = self.auto_censor.get()
         self.auto_btn.config(text="🧼  Auto-Zensur AN" if on else "🧼  Auto-Zensur AUS",
-                             bg=GREEN if on else T["card"], fg="#04210f" if on else T["fg"])
+                             bg_color=GREEN if on else _mix(T["card"], "#000000", 0.25), fg="#04210f" if on else T["fg"])
         if on:
             for p in list(self.playlist):
                 self._maybe_auto_censor(p)
@@ -1424,8 +2063,8 @@ class App(tk.Tk):
     def _lock_changed(self, refresh=True):
         T = self.T
         on = self.lock.get()
-        self.lock_btn.config(text="🔒  Jugendschutz-Sperre AN" if on else "🔓  Jugendschutz-Sperre AUS",
-                             bg=GREEN if on else T["card"], fg="#04210f" if on else T["fg"])
+        self.lock_btn.config(text="🔒  Jugendschutz AN" if on else "🔓  Jugendschutz AUS",
+                             bg_color=GREEN if on else _mix(T["card"], "#000000", 0.25), fg="#04210f" if on else T["fg"])
         if refresh:
             self._render_songs()
             if on and 0 <= self.current < len(self.playlist) and self._is_explicit(self.current) and self.player.playing:
@@ -1435,12 +2074,10 @@ class App(tk.Tk):
     # ───────────── Seite: Soundboard ─────────────
     def _page_sounds(self, page):
         T = self.T
-        top = tk.Frame(page, bg=T["bg"])
-        top.pack(fill="x")
-        self.lbl(top, "Soundboard", 22, bold=True).pack(side="left")
-        self.btn(top, "■  Alle stoppen", self.engine.sfx.stop, accent=True).pack(side="right")
-        bar = tk.Frame(page, bg=T["panel"], padx=10, pady=10)
-        bar.pack(fill="x", pady=(14, 8))
+        top = self.header(page, "Soundboard", "Klick = abspielen · Rechtsklick = Taste zuweisen, Loop, Schneiden", "🔊")
+        self.btn(top, "■  Alle stoppen", self.engine.sfx.stop, accent=True, small=True).pack(side="left")
+        bar = RoundBox.make(page, T["panel"], radius=18, pad=10)
+        bar.pack(fill="x", pady=(0, 10))
         ent = tk.Entry(bar, textvariable=self.yt_sb_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
                        relief="flat", font=(FONT, 10), highlightthickness=0)
         ent.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
@@ -1565,9 +2202,8 @@ class App(tk.Tk):
 
     def _page_mic(self, page):
         T = self.T
-        self.lbl(page, "Mikrofon", 22, bold=True).pack(anchor="w")
-        self.lbl(page, "Stell dein Mikro so ein, wie es bei deinen Freunden ankommen soll. Mit „Mich selbst hören“ "
-                       "hörst du live, wie du klingst.", 9, muted=True, wraplength=820, justify="left").pack(anchor="w", pady=(4, 12))
+        self.header(page, "Mikrofon", "Stell dein Mikro so ein, wie es bei deinen Freunden ankommen soll. "
+                                      "Mit „Mich selbst hören“ hörst du live, wie du klingst.", "🎙")
         top = self.card(page, None)
         top.pack(fill="x")
         r = tk.Frame(top, bg=T["panel"])
@@ -1811,10 +2447,8 @@ class App(tk.Tk):
     # ───────────── Seite: App-Sound ─────────────
     def _page_app(self, page):
         T = self.T
-        self.lbl(page, "App-Sound ins Mikro", 22, bold=True).pack(anchor="w")
-        self.lbl(page, "Spiel Musik z. B. in Spotify ab – CleanVC schickt den Ton dieser einen App mit in deinen Voice-Chat. "
-                       "Spiel-Sounds gehen NICHT mit raus. Discord-Freunde kannst du oben extra dazuschalten.", 9, muted=True,
-                 wraplength=760, justify="left").pack(anchor="w", pady=(4, 14))
+        self.header(page, "App-Sound", "Spotify & Co. oder deinen Discord-Call in den Voice-Chat schicken – "
+                                       "Spiel-Sounds bleiben draußen.", "🎧")
         dcc = self.card(page, "🎧  Discord-Call → Roblox  (deine DC-Freunde sind im Roblox-VC zu hören)")
         dcc.pack(fill="x", pady=(0, 12))
         rd = tk.Frame(dcc, bg=T["panel"])
@@ -2043,13 +2677,13 @@ class App(tk.Tk):
         if desc:
             self.lbl(left, desc, 8, muted=True, bg=T["panel"], wraplength=440, justify="left").pack(anchor="w", pady=(2, 0))
         if not last:
-            tk.Frame(row, bg=T["bg"], height=1).pack(fill="x", padx=18)
+            tk.Frame(row, bg=_mix(T["panel"], T["fg"], 0.06), height=1).pack(fill="x", padx=18)
         return right
 
     def section(self, parent, title):
         T = self.T
-        self.lbl(parent, title.upper(), 8, bold=True, muted=True).pack(anchor="w", pady=(16, 6))
-        box = tk.Frame(parent, bg=T["panel"])
+        self.lbl(parent, title.upper(), 8, bold=True, fg=_mix(T["muted"], T["acc"], 0.35)).pack(anchor="w", pady=(18, 7), padx=4)
+        box = RoundBox.make(parent, T["panel"], radius=18, pad=4)
         box.pack(fill="x")
         return box
 
@@ -2067,9 +2701,9 @@ class App(tk.Tk):
         T = self.T
         if not hasattr(self, "set_tab"):
             self.set_tab = tk.StringVar(value="conn")
-        self.lbl(page, "Einstellungen", 22, bold=True).pack(anchor="w")
+        self.header(page, "Einstellungen", f"CleanVC {VERSION} · alles an einem Ort", "⚙")
         tabs = tk.Frame(page, bg=T["bg"])
-        tabs.pack(fill="x", pady=(12, 4))
+        tabs.pack(fill="x", pady=(0, 4))
         holder = tk.Frame(page, bg=T["bg"])
         holder.pack(fill="both", expand=True)
         TABS = [("conn", "🔌  Verbindung"), ("sound", "🔊  Ton & Mikro"), ("music", "🎵  Musik"), ("censor", "🧼  Zensur"),
@@ -2079,7 +2713,8 @@ class App(tk.Tk):
         def paint():
             for k, b in btns.items():
                 on = k == self.set_tab.get()
-                b.config(bg=T["fg"] if on else T["card"], fg=T["bg"] if on else T["fg"])
+                b.kind = "accent" if on else "normal"
+                b.draw()
 
         def open_tab(k):
             self.set_tab.set(k)
@@ -2093,9 +2728,8 @@ class App(tk.Tk):
             getattr(self, "_set_" + k)(col)
 
         for k, txt in TABS:
-            b = tk.Label(tabs, text=txt, font=(FONT, 10, "bold"), padx=16, pady=8, cursor="hand2")
+            b = RButton(tabs, txt, lambda kk=k: open_tab(kk), T, small=True)
             b.pack(side="left", padx=(0, 6))
-            b.bind("<Button-1>", lambda e, kk=k: open_tab(kk))
             btns[k] = b
         open_tab(self.set_tab.get())
 
@@ -2897,16 +3531,69 @@ class App(tk.Tk):
         self.destroy()
 
     # ═════════════════════════════ Hotkeys & Update-Schleife ═════════════════════════════
+    KEY_ACTIONS = [("play", "Play / Pause", "f9"), ("next", "Nächster Song", "f10"), ("prev", "Vorheriger Song", "f7"),
+                   ("mic", "Mikro an/aus", "f8"), ("ov_edit", "Overlay bearbeiten", "ctrl+shift+o"),
+                   ("stopsfx", "Alle Sounds stoppen", ""), ("show", "CleanVC nach vorne holen", "")]
+
+    def keymap(self):
+        km = dict((k, d) for k, _, d in self.KEY_ACTIONS)
+        km.update(self.cfg.get("keys", {}))
+        return km
+
     def _hotkeys(self):
         if not keyboard:
             return
-        try:
-            for key, cmd in [("f8", "mic"), ("f9", "play"), ("f10", "next"), ("f7", "prev")]:
-                keyboard.add_hotkey(key, lambda c=cmd: self.hotq.put((c, None)), suppress=True)
-        except Exception:
-            pass
+        for h in getattr(self, "_main_hk", []):
+            try:
+                keyboard.remove_hotkey(h)
+            except Exception:
+                pass
+        self._main_hk = []
+        for act, key in self.keymap().items():
+            if not key:
+                continue
+            try:
+                # F-Tasten werden "geschluckt" (gehen nicht ans Spiel), Kombis nicht
+                sup = key.startswith("f") and key[1:].isdigit()
+                self._main_hk.append(keyboard.add_hotkey(key, lambda c=act: self.hotq.put((c, None)), suppress=sup))
+            except Exception:
+                pass
         self._sound_hotkeys()
         self._ptt_hook()
+
+    def set_action_key(self, act, label):
+        def done(k):
+            if k in ("esc", "escape"):
+                return
+            keys = dict(self.cfg.get("keys", {}))
+            for a, v in list(self.keymap().items()):      # Taste war schon belegt -> dort entfernen
+                if v == k and a != act:
+                    keys[a] = ""
+            keys[act] = k
+            self.cfg["keys"] = keys
+            self._hotkeys()
+            self._save()
+            self._rebuild_keep("extra")
+        self._ask_key(f"Taste für „{label}“", done)
+
+    def clear_action_key(self, act):
+        keys = dict(self.cfg.get("keys", {}))
+        keys[act] = ""
+        self.cfg["keys"] = keys
+        self._hotkeys()
+        self._save()
+        self._rebuild_keep("extra")
+
+    def reset_keys(self):
+        self.cfg["keys"] = {}
+        self._hotkeys()
+        self._save()
+        self._rebuild_keep("extra")
+
+    def _rebuild_keep(self, tab):
+        self.set_tab.set(tab)
+        self._build_ui()
+        self.show("settings")
 
     def _sound_hotkeys(self):
         """Eigene Tasten fuer Soundboard-Sounds (funktionieren auch im Spiel)."""
@@ -2977,6 +3664,12 @@ class App(tk.Tk):
             for x in self.sounds:
                 if x.get("key") == k:
                     x.pop("key", None)
+            keys = dict(self.cfg.get("keys", {}))
+            for a, v in self.keymap().items():
+                if v == k:
+                    keys[a] = ""
+            self.cfg["keys"] = keys
+            self._hotkeys()
             snd["key"] = k
             self._sound_hotkeys()
             self._render_sounds()
@@ -3015,7 +3708,7 @@ class App(tk.Tk):
         self._karaoke_tick()
         self._overlay_tick()
         self._tick = getattr(self, "_tick", 0) + 1
-        if getattr(self, "_remote_cache", None) is not None and self.remote.httpd and self._tick % 12 == 0:
+        if getattr(self, "_remote_cache", None) is not None and self.remote.httpd and (self._tick % 8 == 0 or not self._remote_cache["v"]):
             try:
                 self._remote_cache["v"] = self._remote_state()
             except Exception:
@@ -3025,11 +3718,11 @@ class App(tk.Tk):
         try:
             w = self.prog.winfo_width()
             self.prog.delete("all")
-            self.prog.create_line(4, 7, w - 4, 7, fill=T["card"], width=4, capstyle="round")
+            self.prog.create_line(5, 7, w - 5, 7, fill=_mix(self._pb_bg, T["fg"], 0.12), width=5, capstyle="round")
             if n:
-                x = 4 + (w - 8) * min(1, pos / n)
-                self.prog.create_line(4, 7, x, 7, fill=T["acc"], width=4, capstyle="round")
-                self.prog.create_oval(x - 5, 2, x + 5, 12, fill=T["fg"], outline="")
+                x = 5 + (w - 10) * min(1, pos / n)
+                self.prog.create_line(5, 7, x, 7, fill=T["acc"], width=5, capstyle="round")
+                self.prog.create_oval(x - 6, 1, x + 6, 13, fill="#ffffff", outline="")
             self.t_now.config(text=fmt(pos / SR))
             self.t_len.config(text=fmt(n / SR))
             if self.player.playing != getattr(self, "_play_state", None):
@@ -3190,6 +3883,14 @@ class App(tk.Tk):
                 self.app_sel.set(pick)
             self.app_state.config(text=f"{len(vals)} App(s) gefunden" if vals else
                                   "keine App gefunden – spielt gerade etwas Ton ab?")
+        elif cmd == "ov_edit":
+            self.overlay_edit()
+        elif cmd == "stopsfx":
+            self.engine.sfx.stop()
+        elif cmd == "show":
+            self.deiconify()
+            self.lift()
+            self.focus_force()
         elif cmd == "remote_qr":
             if getattr(self, "remote_qr", None) is not None and self.remote_qr.winfo_exists() and ImageTk:
                 ph = ImageTk.PhotoImage(arg)
@@ -3219,13 +3920,17 @@ class App(tk.Tk):
             elif rc == "mic":
                 self.mic_on.set(not self.mic_on.get())
                 self.engine.mic_on = self.mic_on.get()
+            elif rc == "shuffle":
+                self._toggle_shuffle()
+            elif rc == "loop":
+                self._toggle_loop()
             elif rc == "stopsfx":
                 self.engine.sfx.stop()
             elif rc == "vol" and v is not None:
                 self.vol_music.set(max(0, min(200, float(v))))
                 self.player.volume = self.vol_music.get() / 100
             elif rc == "song" and v is not None:
-                vis = self._visible()
+                vis = self._remote_vis()
                 i = int(v)
                 if 0 <= i < len(vis):
                     self.play_from_view(vis[i])
@@ -3268,8 +3973,8 @@ class App(tk.Tk):
             self._app_ui_state()
 
     def _close(self):
-        if getattr(self, "ov", None) is not None and self.ov.winfo_exists():
-            self.overlay_pos = [self.ov.winfo_x(), self.ov.winfo_y()]
+        if getattr(self, "ovm", None):
+            self.ovm.save()
         self._save()
         if getattr(self, "remote", None):
             self.remote.stop()

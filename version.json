@@ -1,10 +1,10 @@
 {
- "version": "2.9.0",
- "notes": "Großes Update: Sound-Tasten (auch im Spiel), Push-to-Talk, Equalizer, Crossfade, Karaoke, neue Stimmeffekte, Overlay, Autostart, Handy-Fernbedienung, Spotify-Import, Meme-Sound-Pack.",
+ "version": "3.0.0",
+ "notes": "CleanVC 3.0: komplett neues Design, Overlay wie bei Discord (Strg+Shift+O), Tastenkürzel änderbar, neue Handy-Fernbedienung, IP wird versteckt.",
  "files": {
-  "core.py": "dbc62a5aa7c3f7db47a68d333989d193b1699f24e7ad35bc858840d7b4e51e65",
-  "cleanvc.py": "8923d113eff9ab2d46732e926bfeac7f387a2a887dde30acc4d6e50a61f95630",
-  "extras.py": "c75b8710e7c0e8b907dfb914b82996fa78abd17a7a59afccaf2f4004141953ae",
+  "core.py": "37817b183e14ab22085b0acdab14eedc58f6ee37047488973b3beb7460b30062",
+  "cleanvc.py": "e0e1611ba7fe9472c288d3711995d9e45102627ac65b2610cfb4e65e44c029c7",
+  "extras.py": "bf76742a9ecad54d7c0044e8cf14623df57a68dbdc53de2eb8e9e1e25a59f9de",
   "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
  }
 }

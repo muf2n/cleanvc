@@ -719,6 +719,8 @@ class App(tk.Tk):
         self.wish_on, self.wish_token = V.BooleanVar(value=False), V.StringVar(value="")
         self.join_on, self.join_owner, self.join_sound = V.BooleanVar(value=False), V.StringVar(value=""), V.StringVar(value="")
         self.ov_viz = V.BooleanVar(value=True)
+        self.find_var, self.song_filter = V.StringVar(value=""), V.StringVar(value="all")
+        self.yt_clean = V.BooleanVar(value=True)
         self.rbx_rules = V.BooleanVar(value=True)
         self.game = None
         self.norm = V.BooleanVar(value=True)
@@ -844,6 +846,9 @@ class App(tk.Tk):
         self.join_sound.set(c.get("join_sound", ""))
         self.ov_viz.set(c.get("ov_viz", True))
         self.rbx_rules.set(c.get("rbx_rules", True))
+        self.song_filter.set(c.get("song_filter", "all"))
+        self.yt_clean.set(c.get("yt_clean", True))
+        core.YT_CLEAN = self.yt_clean.get()
         core.ROBLOX_RULES = self.rbx_rules.get()
         if (self.wish_on.get() or self.join_on.get()) and self.wish_token.get():
             self.after(3000, self._wish_changed)
@@ -865,7 +870,7 @@ class App(tk.Tk):
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -1516,6 +1521,18 @@ class App(tk.Tk):
         self.count_lbl = self.lbl(vh, "", 8, muted=True)
         self.count_lbl.pack(side="right")
         self.lbl(vh, "Tipp: Rechtsklick oder ⋮ bei einem Song für alle Optionen", 8, muted=True).pack(side="right", padx=12)
+        sr = tk.Frame(page, bg=T["bg"])
+        sr.pack(fill="x", pady=(0, 8))
+        sbox = RoundBox.make(sr, T["card"], radius=16, pad=2)
+        sbox.pack(side="left", fill="x", expand=True)
+        ent = tk.Entry(sbox, textvariable=self.find_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                       relief="flat", font=(FONT, 10), highlightthickness=0, bd=0)
+        ent.pack(fill="x", padx=12, ipady=6)
+        self._placeholder(ent, self.find_var, "🔎  In deinen Songs suchen …")
+        ent.bind("<KeyRelease>", lambda e: self._find_later())
+        ent.bind("<Escape>", lambda e: (self.find_var.set(""), self.focus(), self._render_songs()))
+        self.seg(sr, self.song_filter, [("all", "Alle"), ("clean", "✅ Jugendfrei"), ("roblox", "🛡 Roblox-sicher")],
+                 cmd=self._filter_changed).pack(side="left", padx=(10, 0))
         hdr = tk.Frame(page, bg=T["bg"])
         hdr.pack(fill="x", padx=(10, 22))
         self.lbl(hdr, "#", 8, muted=True, width=3).pack(side="left")
@@ -1561,6 +1578,8 @@ class App(tk.Tk):
             return "🧼 zensiert", GREEN
         if path in getattr(self, "censoring", ()):
             return "🧼 wird zensiert …", ORANGE
+        if f is True and c.get("swear") is False and not c.get("manual"):
+            return "🛡 nicht Roblox-sicher", ORANGE
         if f is True:
             return ("🔒 nicht jugendfrei – gesperrt" if self.lock.get() else "⚠ nicht jugendfrei"), RED
         if f is None:
@@ -1571,8 +1590,48 @@ class App(tk.Tk):
 
     def _visible(self):
         if self.view and self.view in self.playlists:
-            return [self.playlist.index(p) for p in self.playlists[self.view] if p in self.playlist]
-        return list(range(len(self.playlist)))
+            idx = [self.playlist.index(p) for p in self.playlists[self.view] if p in self.playlist]
+        else:
+            idx = list(range(len(self.playlist)))
+        q = self._entry_text(self.find_var).lower() if hasattr(self, "find_var") else ""
+        f = self.song_filter.get() if hasattr(self, "song_filter") else "all"
+        if q:
+            words = q.split()
+            idx = [i for i in idx if all(w in os.path.basename(self.playlist[i]).lower() for w in words)]
+        if f != "all":
+            idx = [i for i in idx if self._song_class(self.playlist[i], f)]
+        return idx
+
+    def _song_class(self, p, f):
+        """clean = jugendfrei (keine Schimpfwoerter) · roblox = haelt zusaetzlich die Roblox-Regeln ein."""
+        c = self.checks.get(p) or {}
+        if c.get("censored"):
+            return True
+        fl = c.get("flag")
+        if c.get("manual"):
+            return fl is False
+        if f == "clean":
+            return fl is False or (fl is True and c.get("swear") is False)
+        return fl is False and "rbx" in c and not c.get("rbx")
+
+    def _find_later(self):
+        if getattr(self, "_find_job", None):
+            self.after_cancel(self._find_job)
+        self._find_job = self.after(180, self._render_songs)
+
+    def _filter_changed(self, *a):
+        if self.song_filter.get() == "roblox":
+            # aeltere Pruefungen kennen die Roblox-Regeln noch nicht -> einmal neu pruefen
+            n = 0
+            for p in self.playlist:
+                c = self.checks.get(p) or {}
+                if c.get("flag") is False and "rbx" not in c and not c.get("manual") and not c.get("censored"):
+                    self._queue_check(p, force=True)
+                    n += 1
+            if n:
+                self.status_txt.set(f"🛡 Prüfe {n} Songs auf die Roblox-Regeln …")
+        self._save()
+        self._render_songs()
 
     def _render_chips(self):
         T = self.T
@@ -1638,6 +1697,11 @@ class App(tk.Tk):
         vis = self._visible()
         n = sum(1 for k in vis if self._is_explicit(k))
         self.count_lbl.config(text=f"{len(vis)} Songs" + (f" · {n} nicht jugendfrei" if n else ""))
+        if not vis and getattr(self, "song_box", None) is not None and (self._entry_text(self.find_var) or
+                                                                         self.song_filter.get() != "all"):
+            for w in self.song_box.winfo_children():
+                if isinstance(w, tk.Label):
+                    w.config(text="Keine passenden Songs gefunden.")
 
     def _song_row(self, i, p, num_txt=None):
         T = self.T
@@ -3446,6 +3510,10 @@ class App(tk.Tk):
                              "persönliche Infos (Nummer, Adresse, Wohnort) und andere Apps (Snapchat, Discord …). "
                              "Gilt für Songs, Spotify/Discord und dein Mikro.")
         self.switch(r, self.rbx_rules, self._rbx_changed).pack()
+        r = self.setting_row(box, "✅ Beim Laden die Clean-Version suchen", "Gibst du oben einen Songnamen ein, sucht CleanVC "
+                             "zuerst nach der Clean- bzw. Radio-Version. Gibt es keine, wird die normale geladen "
+                             "(und automatisch zensiert).")
+        self.switch(r, self.yt_clean, lambda: (setattr(core, "YT_CLEAN", self.yt_clean.get()), self._save())).pack()
         r = self.setting_row(box, "Ersetzen durch", "Was statt dem Schimpfwort zu hören ist.", last=True)
         self.seg(r, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack()
         box = self.section(col, "Live-Zensur (Spotify, Discord & dein Mikro)")

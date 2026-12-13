@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.6.1"
+VERSION = "3.7.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -172,6 +172,33 @@ def is_playlist_link(url):
                                      or ("bandcamp.com" in u and "/album/" in u))
 
 
+YT_CLEAN = True   # beim Laden per Name automatisch die Clean-Version suchen
+
+
+def _find_clean_version(q, js=None):
+    """Sucht auf YouTube nach einer Clean-/Radio-Version des Songs. Rueckgabe: Link oder None."""
+    try:
+        import yt_dlp
+        opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+        if js:
+            opts["js_runtimes"] = js
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info("ytsearch6:" + q + " clean version", download=False)
+        words = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 2]
+        for e in info.get("entries") or []:
+            t = (e.get("title") or "").lower()
+            if not re.search(r"\b(clean|radio edit|radio version)\b", t) or "explicit" in t:
+                continue
+            if words and sum(w in t for w in words) < max(1, len(words) // 2):
+                continue
+            if (e.get("duration") or 0) > 900:
+                continue
+            return e.get("url") or ("https://www.youtube.com/watch?v=" + e["id"])
+    except Exception:
+        pass
+    return None
+
+
 def yt_to_mp3(url, progress):
     """Laedt die Tonspur eines YouTube-Videos und speichert sie als MP3. Rueckgabe: (pfad, titel)."""
     import subprocess
@@ -202,7 +229,13 @@ def yt_to_mp3(url, progress):
     if js:
         opts["js_runtimes"] = {js[0]: {"path": js[1]}}
     if not re.match(r"https?://", url):
-        url = "ytsearch1:" + url  # Name statt Link -> erstes YouTube-Suchergebnis
+        if YT_CLEAN:
+            progress("🔎 Suche Clean-Version …")
+            cl = _find_clean_version(url, opts.get("js_runtimes"))
+            if cl:
+                url = cl
+        if not re.match(r"https?://", url):
+            url = "ytsearch1:" + url  # Name statt Link -> erstes YouTube-Suchergebnis
         opts["match_filter"] = lambda info, *a, **k: "zu lang (über 15 Min.)" if (info.get("duration") or 0) > 900 else None
     last = None
     for attempt in range(2):
@@ -356,6 +389,7 @@ def check_song(path):
                         title = txt
         except Exception:
             pass
+    title_raw = title
     if re.search(r"\bexplicit\b", base + " " + title, re.I) or explicit_tag:
         return dict(flag=True, why="als „Explicit“ gekennzeichnet")
     if not title:
@@ -375,11 +409,16 @@ def check_song(path):
             break
     if lyrics is None:
         return dict(flag=None, why="Songtext nicht gefunden – bitte selbst prüfen")
-    hits = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics)} |
-                  ({m.group(0).lower() for m in _RBX_RE.finditer(lyrics)} if ROBLOX_RULES else set()))
+    swear = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics)})
+    if re.search(r"\b(clean|radio edit|radio version|jugendfrei)\b", base + " " + title_raw, re.I):
+        swear = []     # Clean-Version: Schimpfwoerter sind im Song schon raus (Songtext ist der vom Original)
+    rbx = sorted({m.group(0).lower() for m in _RBX_RE.finditer(lyrics)} - set(swear))
+    rbx += sorted({m.group(0).lower() for m in _RBX_PHRASE_RE.finditer(lyrics.lower())})
+    hits = swear + (rbx if ROBLOX_RULES else [])
+    info = dict(swear=bool(swear), rbx=[censor(h) for h in rbx[:8]])
     if hits:
-        return dict(flag=True, why="im Songtext: " + ", ".join(censor(h) for h in hits[:6]))
-    return dict(flag=False, why="Songtext geprüft – nichts gefunden")
+        return dict(flag=True, why="im Songtext: " + ", ".join(censor(h) for h in hits[:6]), **info)
+    return dict(flag=False, why="Songtext geprüft – nichts gefunden", **info)
 
 
 def _fetch_lyrics(q, dur):

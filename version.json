@@ -1,9 +1,9 @@
 {
- "version": "3.6.1",
- "notes": "Neu: 🛡 Roblox-Regeln – piept zusätzlich Beleidigungen, Drohungen, Sexuelles, Drogen, Dating-Anmache, persönliche Infos (Nummer, Wohnort) und andere Apps (Snapchat, Discord …).",
+ "version": "3.7.0",
+ "notes": "Neu: Suchfeld in deinen Songs mit Filter „Jugendfrei“ und „Roblox-sicher“. Beim Laden wird automatisch die Clean-Version gesucht.",
  "files": {
-  "core.py": "5ca3a3f29b0c067ebff3e54de4e1f0f77fc6e3567be3d9d34ec5c1e9b82713e1",
-  "cleanvc.py": "5bd5ab4fb57b0b5d6bab1945880d451d8a6423298fd305832081fe4622d203d4",
+  "core.py": "6d4411c7c0b523dce9ebe9c827da95f3879b7cab6796a7783de674c50149eb14",
+  "cleanvc.py": "3ec824a15521552190e3e21b94809ffdf983fd27f481fd2f943a6c67112e2575",
   "extras.py": "ab583e0582841c4794857c9a4703a4fe5f175b48e80cdfe071382f482d704a45",
   "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }

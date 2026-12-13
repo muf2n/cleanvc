@@ -1,9 +1,9 @@
 {
- "version": "3.4.0",
- "notes": "Neu: Discord-Status – in Discord steht „Spielt CleanVC“ mit aktuellem Song und Spiel.",
+ "version": "3.4.1",
+ "notes": "Discord-Status ist jetzt eingerichtet und an: In Discord steht „Spielt CleanVC“ mit Song und Spiel.",
  "files": {
-  "core.py": "8e6673a3ae98b7e8df645b2b0ad03536cc3dbdc6cb65159f67ab159a1f053d60",
-  "cleanvc.py": "045bcc13998ce6b58fb3415f3bc4f3d070f7cb975a0a84f83a87c6a9101c43e7",
+  "core.py": "8e4ef6aaea16a165c6d3ede2404fd11576513a8ae5808d064bdc07f1a82c0773",
+  "cleanvc.py": "3109496d32cd2299718e0485c3c4f57da52dd5f185a890eb081b06b5a5b71678",
   "extras.py": "b4bcb99771057bf5ce52f46237c4f5019a383f8af5a813f3a1bbc2d18b9be386",
   "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
  }

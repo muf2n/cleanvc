@@ -61,7 +61,7 @@ THEMES = {
 }
 RED, ORANGE, GREEN = "#ff5a5f", "#ffb020", "#2fd27a"
 FONT = "Segoe UI"
-DISCORD_APP_ID = ""       # Discord-App-ID fuer „Spielt CleanVC“ (in den Einstellungen aenderbar)
+DISCORD_APP_ID = "1581632814628208783"   # Discord-App-ID fuer „Spielt CleanVC“ (in den Einstellungen aenderbar)
 FONT_H = "Segoe UI"       # Ueberschriften (wird beim Start auf "Segoe UI Variable Display" gesetzt, falls vorhanden)
 
 
@@ -801,8 +801,8 @@ class App(tk.Tk):
         self.game_detect.set(c.get("game_detect", True))
         self.game_auto.set(c.get("game_auto", True))
         self.norm.set(c.get("normalize", True))
-        self.dc_status.set(c.get("dc_status", False))
-        self.dc_appid.set(c.get("dc_appid", DISCORD_APP_ID))
+        self.dc_status.set(c.get("dc_status", True))
+        self.dc_appid.set(c.get("dc_appid") or DISCORD_APP_ID)
         core.Player.normalize = self.norm.get()
         self.stats = c.get("stats", {})
         self._apply_eq()

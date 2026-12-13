@@ -1,9 +1,10 @@
 {
- "version": "2.8.5",
- "notes": "Live-Zensur: Piepton/Stille nur noch so lang wie das Wort (vorher teils 2 s).",
+ "version": "2.9.0",
+ "notes": "Großes Update: Sound-Tasten (auch im Spiel), Push-to-Talk, Equalizer, Crossfade, Karaoke, neue Stimmeffekte, Overlay, Autostart, Handy-Fernbedienung, Spotify-Import, Meme-Sound-Pack.",
  "files": {
-  "core.py": "8a21005403913722f6b1cc341eee6b7b9c9a2a724b0621e79faf99618765a7cb",
-  "cleanvc.py": "5f3e57d59ac61ddcd1c2d9f667ba0cff80d62a8ce5419cf6a4bb3a2d61d2e004",
-  "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
+  "core.py": "dbc62a5aa7c3f7db47a68d333989d193b1699f24e7ad35bc858840d7b4e51e65",
+  "cleanvc.py": "8923d113eff9ab2d46732e926bfeac7f387a2a887dde30acc4d6e50a61f95630",
+  "extras.py": "c75b8710e7c0e8b907dfb914b82996fa78abd17a7a59afccaf2f4004141953ae",
+  "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
  }
 }

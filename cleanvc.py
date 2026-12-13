@@ -30,9 +30,13 @@ from core import (SR, APP, CONFIG, AUDIO_EXT, SOUND_DIR, LYR_CACHE, VOICEMOD_CAC
                   VERSION, check_update, install_update)
 
 try:
+    import extras
+except Exception:
+    extras = None
+try:
     from PIL import Image, ImageTk, ImageDraw
 except Exception:
-    Image = None
+    Image = ImageTk = ImageDraw = None
 
     def _install_pillow():
         core._pip("pillow")
@@ -166,6 +170,12 @@ class App(tk.Tk):
         self.after(200, self._autostart)
         self.after(3000, lambda: self.check_updates(silent=True))
         self.after(1200, self._lc_apply)
+        if "--min" in sys.argv:
+            self.after(300, self.iconify)
+        if self.overlay_on.get():
+            self.after(1500, self.toggle_overlay)
+        if self.remote_on.get():
+            self.after(2000, lambda: self.toggle_remote(quiet=True))
         if self.cfg.get("dc_on"):
             self.after(1500, lambda: self.toggle_dc() if not self.engine.dc_on else None)
 
@@ -182,6 +192,13 @@ class App(tk.Tk):
         self.lc_mic, self.lc_mic_delay = V.BooleanVar(value=False), V.DoubleVar(value=2)
         self.lc_speed = V.StringVar(value="fast")
         self.lc_mic_mode = V.StringVar(value="silence")    # silence | beep (nur fuers eigene Mikro)
+        self.ptt_on, self.ptt_key = V.BooleanVar(value=False), V.StringVar(value="caps lock")
+        self.eq_bass, self.eq_mid, self.eq_treble = V.DoubleVar(value=0), V.DoubleVar(value=0), V.DoubleVar(value=0)
+        self.xfade = V.DoubleVar(value=0)
+        self.overlay_on = V.BooleanVar(value=False)
+        self.autostart = V.BooleanVar(value=False)
+        self.remote_on = V.BooleanVar(value=False)
+        self.spot_var = V.StringVar()
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -271,6 +288,19 @@ class App(tk.Tk):
         self.lc_mic_delay.set(c.get("lc_mic_delay", 2))
         self.lc_speed.set(c.get("lc_speed", "fast"))
         self.lc_mic_mode.set(c.get("lc_mic_mode", "silence"))
+        self.ptt_on.set(c.get("ptt_on", False))
+        self.ptt_key.set(c.get("ptt_key", "caps lock"))
+        self.engine.ptt = self.ptt_on.get()
+        eq = c.get("eq", {})
+        self.eq_bass.set(eq.get("bass", 0))
+        self.eq_mid.set(eq.get("mid", 0))
+        self.eq_treble.set(eq.get("treble", 0))
+        self.xfade.set(c.get("xfade", 0))
+        self.overlay_on.set(c.get("overlay", False))
+        self.remote_on.set(c.get("remote", False))
+        self.autostart.set(bool(extras and extras.autostart_enabled()))
+        self.overlay_pos = c.get("overlay_pos", None)
+        self._apply_eq()
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
 
@@ -279,7 +309,9 @@ class App(tk.Tk):
         prof[self.target.get()] = self._collect_profile()
         cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
-                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
+                   overlay_pos=getattr(self, "overlay_pos", None),
+                   eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
@@ -450,6 +482,8 @@ class App(tk.Tk):
     # ═════════════════════════════ Oberfläche ═════════════════════════════
     def _build_ui(self):
         for w in self.winfo_children():
+            if isinstance(w, tk.Toplevel) and (w is getattr(self, "ov", None) or w is getattr(self, "kara", None)):
+                continue      # Overlay/Karaoke offen lassen
             w.destroy()
         self.imgs = {}
         T = self.T
@@ -892,6 +926,7 @@ class App(tk.Tk):
             m.add_command(label=f"  ⊖   Aus „{self.view}“ entfernen", command=lambda: self.remove_from_playlist(p))
         m.add_separator()
         m.add_command(label="  📝  Songtext ansehen / zensieren", command=self.lyrics_selected)
+        m.add_command(label="  🎤  Karaoke-Fenster", command=self.karaoke_window)
         m.add_command(label="  ✂   Schneiden", command=self.cut_song)
         m.add_command(label="  🧼  Jetzt zensieren", command=self.censor_selected)
         m.add_command(label="  ✓   Als jugendfrei markieren" if expl else "  ⚠   Als nicht jugendfrei markieren",
@@ -1091,6 +1126,258 @@ class App(tk.Tk):
         if 0 <= self.current < len(self.playlist):
             self._song_menu(e, self.current)
 
+    def karaoke_window(self):
+        T = self.T
+        if getattr(self, "kara", None) is not None and self.kara.winfo_exists():
+            self.kara.lift()
+            return
+        w = tk.Toplevel(self)
+        w.title("🎤 Karaoke")
+        w.configure(bg="#0b0b0f")
+        w.attributes("-topmost", True)
+        w.geometry(f"640x230+{self.winfo_rootx() + 300}+{self.winfo_rooty() + 80}")
+        self.kara = w
+        w.k_title = tk.Label(w, text="", bg="#0b0b0f", fg="#8a8ca0", font=(FONT, 9, "bold"))
+        w.k_title.pack(pady=(10, 4))
+        w.k_prev = tk.Label(w, text="", bg="#0b0b0f", fg="#55576a", font=(FONT, 12), wraplength=600)
+        w.k_prev.pack()
+        w.k_cur = tk.Label(w, text="", bg="#0b0b0f", fg=T["acc"], font=(FONT, 20, "bold"), wraplength=610)
+        w.k_cur.pack(pady=6)
+        w.k_next = tk.Label(w, text="", bg="#0b0b0f", fg="#c8c9d6", font=(FONT, 13), wraplength=600)
+        w.k_next.pack()
+        w.k_path, w.k_lines = None, []
+
+    def _karaoke_tick(self):
+        w = getattr(self, "kara", None)
+        if w is None or not w.winfo_exists():
+            return
+        if not (0 <= self.current < len(self.playlist)):
+            w.k_cur.config(text="Kein Song läuft")
+            return
+        p = self.playlist[self.current]
+        src = (self.checks.get(p) or {}).get("source") or p
+        if w.k_path != src:
+            w.k_path, w.k_lines = src, None
+            w.k_title.config(text=os.path.splitext(os.path.basename(p))[0][:70])
+            w.k_cur.config(text="Lade Songtext …")
+            w.k_prev.config(text="")
+            w.k_next.config(text="")
+
+            def work(path=src):
+                try:
+                    d = get_lyrics(path)
+                except Exception:
+                    d = {}
+                self.hotq.put(("kara_lyrics", (path, d)))
+            threading.Thread(target=work, daemon=True).start()
+            return
+        if w.k_lines is None:
+            return
+        if not w.k_lines:
+            return
+        t = self.player.song_time()
+        i = -1
+        for k, (tt, _) in enumerate(w.k_lines):
+            if tt <= t + 0.15:
+                i = k
+            else:
+                break
+        clean = lambda s: BAD_RE.sub(lambda m: core.censor(m.group(0)), s)
+        get = lambda k: clean(w.k_lines[k][1]) if 0 <= k < len(w.k_lines) else ""
+        if getattr(w, "k_i", None) != i:
+            w.k_i = i
+            w.k_prev.config(text=get(i - 1))
+            w.k_cur.config(text=get(i) or "♪")
+            w.k_next.config(text=get(i + 1))
+
+    # ───────────── Overlay (kleines Fenster ueber dem Spiel) ─────────────
+    def toggle_overlay(self):
+        ov = getattr(self, "ov", None)
+        if ov is not None and ov.winfo_exists():
+            try:
+                self.overlay_pos = [ov.winfo_x(), ov.winfo_y()]
+            except Exception:
+                pass
+            ov.destroy()
+            self.ov = None
+            self.overlay_on.set(False)
+            self._save()
+            return
+        self.overlay_on.set(True)
+        ov = tk.Toplevel(self)
+        ov.overrideredirect(True)
+        ov.attributes("-topmost", True)
+        try:
+            ov.attributes("-alpha", 0.88)
+        except Exception:
+            pass
+        ov.configure(bg="#101117")
+        x, y = self.overlay_pos or (40, 40)
+        ov.geometry(f"+{x}+{y}")
+        fr = tk.Frame(ov, bg="#101117", padx=10, pady=6)
+        fr.pack()
+        ov.t = tk.Label(fr, text="", bg="#101117", fg="#ffffff", font=(FONT, 9, "bold"), width=34, anchor="w")
+        ov.t.grid(row=0, column=0, columnspan=5, sticky="w")
+        for col, (txt, cmd) in enumerate([("⏮", self.prev_track), ("⏯", self.play_pause),
+                                          ("⏭", lambda: self.next_track(False)),
+                                          ("■", self.engine.sfx.stop), ("✕", self.toggle_overlay)]):
+            b = tk.Label(fr, text=txt, bg="#101117", fg="#1ed760" if txt != "✕" else "#777", font=(FONT, 13),
+                         padx=8, cursor="hand2")
+            b.grid(row=1, column=col)
+            b.bind("<Button-1>", lambda e, c=cmd: c())
+        ov.m = tk.Label(fr, text="", bg="#101117", fg="#8a8ca0", font=(FONT, 8))
+        ov.m.grid(row=2, column=0, columnspan=5, sticky="w")
+
+        def start(e):
+            ov._dx, ov._dy = e.x_root - ov.winfo_x(), e.y_root - ov.winfo_y()
+
+        def drag(e):
+            ov.geometry(f"+{e.x_root - ov._dx}+{e.y_root - ov._dy}")
+            self.overlay_pos = [e.x_root - ov._dx, e.y_root - ov._dy]
+        for w in (fr, ov.t, ov.m):
+            w.bind("<Button-1>", start)
+            w.bind("<B1-Motion>", drag)
+        self.ov = ov
+        self._save()
+
+    def _overlay_tick(self):
+        ov = getattr(self, "ov", None)
+        if ov is None or not ov.winfo_exists():
+            return
+        if 0 <= self.current < len(self.playlist):
+            nm = os.path.splitext(os.path.basename(self.playlist[self.current]))[0]
+            ov.t.config(text=("▶ " if self.player.playing else "⏸ ") + nm[:40])
+        else:
+            ov.t.config(text="CleanVC – nichts läuft")
+        ov.m.config(text=("🎙 an" if self.mic_on.get() else "🔇 Mikro aus") + "  ·  F7/F9/F10 steuern  ·  ziehen = verschieben")
+
+    # ───────────── Handy-Fernbedienung ─────────────
+    def _remote_state(self):
+        vis = self._visible()
+        cur = vis.index(self.current) if self.current in vis else -1
+        songs = [dict(n=os.path.splitext(os.path.basename(self.playlist[k]))[0][:60],
+                      locked=bool(self.lock.get() and self._is_explicit(k))) for k in vis]
+        title = os.path.splitext(os.path.basename(self.playlist[self.current]))[0] \
+            if 0 <= self.current < len(self.playlist) else ""
+        sounds = [x["name"][:30] for x in self.sounds]
+        return dict(title=title, playing=bool(self.player.playing), vol=int(self.vol_music.get()), cur=cur,
+                    songs=songs, sounds=sounds, sig=f"{len(vis)}-{len(sounds)}-{self.view}")
+
+    def toggle_remote(self, quiet=False):
+        if extras is None:
+            return messagebox.showerror(APP, "Fernbedienung nicht verfügbar (extras.py fehlt).")
+        if getattr(self, "remote", None) and self.remote.httpd:
+            self.remote.stop()
+            self.remote_on.set(False)
+            self._save()
+            self._refresh_remote_ui()
+            return
+        if not getattr(self, "remote", None):
+            state = {"v": {}}
+
+            def get_state():
+                return state["v"]
+            self._remote_cache = state
+            self.remote = extras.Remote(get_state, lambda c, v: self.hotq.put(("remote", (c, v))))
+            if self.cfg.get("remote_key"):
+                self.remote.key = self.cfg["remote_key"]
+            self.cfg["remote_key"] = self.remote.key
+        if not self.remote.start():
+            if not quiet:
+                messagebox.showerror(APP, "Fernbedienung konnte nicht gestartet werden (Port belegt?).")
+            return
+        self.remote_on.set(True)
+        self._save()
+        self._refresh_remote_ui()
+
+    def _refresh_remote_ui(self):
+        lbl = getattr(self, "remote_lbl", None)
+        if lbl is None or not lbl.winfo_exists():
+            return
+        on = bool(getattr(self, "remote", None) and self.remote.httpd)
+        self.remote_btn.config(text="■ Stoppen" if on else "▶ Starten")
+        if not on:
+            lbl.config(text="aus")
+            self.remote_qr.config(image="")
+            return
+        url = self.remote.url
+        lbl.config(text=url)
+
+        def work():
+            try:
+                img = extras.qr_image(url, 200)
+                self.hotq.put(("remote_qr", img))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    # ───────────── Spotify-Import & Sound-Pack ─────────────
+    def spotify_import(self):
+        url = self.spot_var.get().strip()
+        if not url:
+            return messagebox.showinfo(APP, "Füge einen Spotify-Link ein (Playlist oder Album, muss öffentlich sein).")
+        self.status_txt.set("🎧 Lese Spotify-Playlist …")
+
+        def work():
+            try:
+                name, tracks = extras.spotify_tracks(url)
+            except Exception as e:
+                self.hotq.put(("error", f"Spotify-Import fehlgeschlagen:\n{e}"))
+                return
+            self.hotq.put(("spotify_ok", (name, tracks)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def sound_pack(self):
+        have = {x["name"].lower() for x in self.sounds}
+        todo = [q for q in extras.SOUND_PACK if not any(w in have for w in [q.lower()])]
+        if not messagebox.askyesno(APP, f"{len(todo)} beliebte Meme-Sounds ins Soundboard laden?\n"
+                                        "(Vine Boom, Bruh, Metal Pipe, Airhorn, … – dauert ein paar Minuten)"):
+            return
+        self.show("sounds")
+        self._yt_jobs([(q, "sound") for q in todo])
+
+    def autostart_changed(self):
+        if extras is None or not extras.set_autostart(self.autostart.get()):
+            self.autostart.set(False)
+            messagebox.showinfo(APP, "Autostart geht nur unter Windows.")
+
+    # --- Tab: Extras ---
+    def _set_extra(self, col):
+        T = self.T
+        box = self.section(col, "Beim Zocken")
+        r = self.setting_row(box, "🎮 Overlay", "Kleines Fenster über dem Spiel: Song, Weiter/Pause, Sounds stoppen. "
+                             "Klappt, wenn Roblox im Fenster- oder randlosen Modus läuft.")
+        self.switch(r, self.overlay_on, lambda: (self.overlay_on.set(not self.overlay_on.get()), self.toggle_overlay())).pack()
+        r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
+                             last=True)
+        self.switch(r, self.autostart, self.autostart_changed).pack()
+        box = self.section(col, "📱 Handy-Fernbedienung")
+        r = self.setting_row(box, "Fernbedienung", "Handy muss im selben WLAN sein. QR-Code mit der Handy-Kamera scannen. "
+                             "Beim ersten Mal fragt Windows evtl. nach der Firewall → „Zulassen“.")
+        self.remote_btn = self.btn(r, "▶ Starten", self.toggle_remote, accent=True, small=True)
+        self.remote_btn.pack()
+        qr = tk.Frame(box, bg=T["panel"])
+        qr.pack(fill="x", padx=18, pady=(0, 12))
+        self.remote_qr = tk.Label(qr, bg=T["panel"])
+        self.remote_qr.pack(side="left")
+        self.remote_lbl = self.lbl(qr, "aus", 9, muted=True, bg=T["panel"], wraplength=360, justify="left")
+        self.remote_lbl.pack(side="left", padx=14)
+        self._refresh_remote_ui()
+        box = self.section(col, "🎧 Spotify-Playlist importieren")
+        r = tk.Frame(box, bg=T["panel"])
+        r.pack(fill="x", padx=18, pady=12)
+        ent = tk.Entry(r, textvariable=self.spot_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                       relief="flat", font=(FONT, 10), highlightthickness=0)
+        ent.pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        self.btn(r, "Importieren", self.spotify_import, accent=True, small=True).pack(side="left")
+        self.lbl(box, "Link einfügen (open.spotify.com/playlist/…). CleanVC sucht jeden Song auf YouTube, lädt ihn "
+                      "und legt eine Playlist mit gleichem Namen an. Die Playlist muss öffentlich sein.", 8, muted=True,
+                 bg=T["panel"], wraplength=700, justify="left").pack(anchor="w", padx=18, pady=(0, 12))
+        box = self.section(col, "🔊 Sound-Pack")
+        r = self.setting_row(box, "Meme-Sounds mit einem Klick", "Vine Boom, Bruh, Metal Pipe, Airhorn, Sad Violin, "
+                             "Emotional Damage, Taco Bell … ins Soundboard laden.", last=True)
+        self.btn(r, "Laden", self.sound_pack, accent=True, small=True).pack()
+
     def show_in_folder(self, p):
         try:
             import subprocess
@@ -1171,7 +1458,7 @@ class App(tk.Tk):
         sv.pack(side="right")
         self.slider(sv, "Lautstärke", self.vol_sfx, lambda v: setattr(self.engine.sfx, "volume", v / 100),
                     width=140).pack()
-        self.lbl(page, "Klick = abspielen  ·  Rechtsklick = Loop, Schneiden, Umbenennen, Entfernen", 8,
+        self.lbl(page, "Klick = abspielen  ·  Rechtsklick = Taste zuweisen (geht auch im Spiel), Loop, Schneiden, Umbenennen", 8,
                  muted=True).pack(anchor="w", pady=(0, 6))
         area, self.sb_box = self.scroll_area(page)
         area.pack(fill="both", expand=True)
@@ -1210,7 +1497,8 @@ class App(tk.Tk):
         nl = self.lbl(f, name[:22] + ("…" if len(name) > 22 else ""), 9, bold=True, bg=T["panel"], anchor="center",
                       justify="center")
         nl.pack(fill="x", pady=(8, 0))
-        badges = ("🔁 Loop  " if snd.get("loop") else "") + ("✂" if snd.get("start") or snd.get("end") else "")
+        badges = (("⌨ " + snd["key"] + "  ") if snd.get("key") else "") + ("🔁 Loop  " if snd.get("loop") else "") + \
+            ("✂" if snd.get("start") or snd.get("end") else "")
         bl = self.lbl(f, badges or " ", 8, muted=True, bg=T["panel"], anchor="center")
         bl.pack(fill="x")
         for w in (f, ic, nl, bl):
@@ -1226,6 +1514,11 @@ class App(tk.Tk):
                     activeforeground=T["acc_fg"], bd=0, font=(FONT, 9))
         m.add_command(label=("✓ " if snd.get("loop") else "    ") + "Loop (endlos wiederholen)",
                       command=lambda: (snd.__setitem__("loop", not snd.get("loop")), self._render_sounds()))
+        m.add_command(label="    ⌨ Taste zuweisen …" + (f"  (jetzt: {snd['key']})" if snd.get("key") else ""),
+                      command=lambda: self.set_sound_key(i))
+        if snd.get("key"):
+            m.add_command(label="    ⌨ Taste entfernen",
+                          command=lambda: (snd.pop("key", None), self._sound_hotkeys(), self._render_sounds(), self._save()))
         m.add_command(label="    ✂ Schneiden …", command=lambda: self.cut_sound(i))
         m.add_command(label="    Umbenennen …", command=lambda: self.rename_sound(i))
         m.add_command(label="    Als Zensur-Sound verwenden",
@@ -1779,8 +2072,8 @@ class App(tk.Tk):
         tabs.pack(fill="x", pady=(12, 4))
         holder = tk.Frame(page, bg=T["bg"])
         holder.pack(fill="both", expand=True)
-        TABS = [("conn", "🔌  Verbindung"), ("sound", "🔊  Ton & Mikro"), ("censor", "🧼  Zensur"),
-                ("look", "🎨  Design"), ("update", "🔄  Updates")]
+        TABS = [("conn", "🔌  Verbindung"), ("sound", "🔊  Ton & Mikro"), ("music", "🎵  Musik"), ("censor", "🧼  Zensur"),
+                ("extra", "✨  Extras"), ("look", "🎨  Design"), ("update", "🔄  Updates")]
         btns = {}
 
         def paint():
@@ -1834,6 +2127,11 @@ class App(tk.Tk):
         self.switch(r, self.mic_on, lambda: setattr(self.engine, "mic_on", self.mic_on.get())).pack()
         r = self.setting_row(box, "Mikro-Lautstärke", "Mehr Feineinstellungen (Bass, Rauschen …) unter „Mikrofon“ links.")
         self.mini_slider(r, self.vol_mic, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5), maxv=200).pack()
+        r = self.setting_row(box, "Push-to-Talk", "Mikro ist nur an, solange du die Taste gedrückt hältst.")
+        self.switch(r, self.ptt_on, lambda: (setattr(self.engine, "ptt", self.ptt_on.get()), self._save())).pack()
+        r = self.setting_row(box, "Push-to-Talk-Taste", "Klicken und dann die gewünschte Taste drücken.")
+        self.ptt_key_btn = self.btn(r, f"Taste: {self.ptt_key.get()}", self.set_ptt_key, small=True)
+        self.ptt_key_btn.pack()
         r = self.setting_row(box, "Stimmeffekt", "Verändert deine Stimme.", last=True)
         cb = ttk.Combobox(r, textvariable=self.fx_var, values=VoiceFX.EFFECTS, state="readonly", width=20)
         cb.pack()
@@ -1852,6 +2150,30 @@ class App(tk.Tk):
         r = self.setting_row(box, "Voice-Chat-optimiert", "Mono + Filter, damit Musik im Voice-Chat klarer rüberkommt. "
                              "Für Roblox an lassen.", last=True)
         self.switch(r, self.vopt, lambda: setattr(self.player, "voice_opt", self.vopt.get())).pack()
+
+    # --- Tab: Musik ---
+    def _apply_eq(self):
+        e = self.player.eq
+        e.bass, e.mid, e.treble = (round(float(v.get())) for v in (self.eq_bass, self.eq_mid, self.eq_treble))
+        self.player.crossfade = float(round(self.xfade.get()))
+
+    def _set_music(self, col):
+        box = self.section(col, "Equalizer (nur Musik)")
+        for i, (txt, desc, var) in enumerate([("Bass", "Wummern / Tiefen", self.eq_bass),
+                                              ("Mitten", "Stimmen im Song", self.eq_mid),
+                                              ("Höhen", "Klarheit / Zischlaute", self.eq_treble)]):
+            r = self.setting_row(box, txt, desc)
+            self.mini_slider(r, var, lambda v: (self._apply_eq(), self._save()), maxv=12, unit=" dB", minv=-12).pack()
+        r = self.setting_row(box, "Zurücksetzen", last=True)
+        self.btn(r, "Alles auf 0", lambda: ([v.set(0) for v in (self.eq_bass, self.eq_mid, self.eq_treble)],
+                                            self._apply_eq(), self._save()), small=True).pack()
+        box = self.section(col, "Übergänge")
+        r = self.setting_row(box, "Crossfade", "Songs gehen weich ineinander über (0 = aus).", last=True)
+        self.mini_slider(r, self.xfade, lambda v: (self._apply_eq(), self._save()), maxv=8, unit=" s").pack()
+        box = self.section(col, "Songtext")
+        r = self.setting_row(box, "🎤 Karaoke-Fenster", "Zeigt den Songtext passend zur Musik (kleines Fenster, "
+                             "bleibt im Vordergrund).", last=True)
+        self.btn(r, "Öffnen", self.karaoke_window, accent=True, small=True).pack()
 
     # --- Tab: Zensur ---
     def _set_censor(self, col):
@@ -2298,6 +2620,7 @@ class App(tk.Tk):
 
     def remove_sound(self, i):
         del self.sounds[i]
+        self._sound_hotkeys()
         self._render_sounds()
 
     # ═════════════════════════════ Schneiden ═════════════════════════════
@@ -2582,6 +2905,95 @@ class App(tk.Tk):
                 keyboard.add_hotkey(key, lambda c=cmd: self.hotq.put((c, None)), suppress=True)
         except Exception:
             pass
+        self._sound_hotkeys()
+        self._ptt_hook()
+
+    def _sound_hotkeys(self):
+        """Eigene Tasten fuer Soundboard-Sounds (funktionieren auch im Spiel)."""
+        if not keyboard:
+            return
+        for h in getattr(self, "_snd_hk", []):
+            try:
+                keyboard.remove_hotkey(h)
+            except Exception:
+                pass
+        self._snd_hk = []
+        for snd in self.sounds:
+            k = snd.get("key")
+            if k:
+                try:
+                    self._snd_hk.append(keyboard.add_hotkey(k, lambda p=snd["path"]: self.hotq.put(("sound", p)),
+                                                            suppress=False))
+                except Exception:
+                    pass
+
+    def _ptt_hook(self):
+        if not keyboard:
+            return
+        for h in getattr(self, "_ptt_h", []):
+            try:
+                keyboard.unhook(h)
+            except Exception:
+                pass
+        self._ptt_h = []
+        k = self.ptt_key.get()
+        if not k:
+            return
+        try:
+            self._ptt_h = [keyboard.on_press_key(k, lambda e: setattr(self.engine, "ptt_down", True), suppress=False),
+                           keyboard.on_release_key(k, lambda e: setattr(self.engine, "ptt_down", False), suppress=False)]
+        except Exception:
+            pass
+
+    def _ask_key(self, title, on_key):
+        """Kleines Fenster: naechste gedrueckte Taste(nkombination) aufnehmen."""
+        if not keyboard:
+            messagebox.showinfo(APP, "Tasten gehen nicht – das Paket „keyboard“ fehlt.")
+            return
+        T = self.T
+        w = tk.Toplevel(self)
+        w.title(title)
+        w.configure(bg=T["panel"])
+        w.transient(self)
+        w.geometry(f"+{self.winfo_rootx() + 420}+{self.winfo_rooty() + 260}")
+        self.lbl(w, title, 13, bold=True, bg=T["panel"]).pack(padx=24, pady=(18, 6))
+        info = self.lbl(w, "Drück jetzt die Taste oder Kombination (z. B. Strg+1) …", 9, muted=True, bg=T["panel"])
+        info.pack(padx=24, pady=(0, 18))
+
+        def work():
+            try:
+                k = keyboard.read_hotkey(suppress=False)
+            except Exception:
+                k = ""
+            self.hotq.put(("key_read", (w, k, on_key)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_sound_key(self, i):
+        snd = self.sounds[i]
+
+        def done(k):
+            if k in ("esc", "escape"):
+                return
+            for x in self.sounds:
+                if x.get("key") == k:
+                    x.pop("key", None)
+            snd["key"] = k
+            self._sound_hotkeys()
+            self._render_sounds()
+            self._save()
+            self.status_txt.set(f"⌨ {snd['name']} → {k}")
+        self._ask_key(f"Taste für „{snd['name'][:30]}“", done)
+
+    def set_ptt_key(self):
+        def done(k):
+            if k in ("esc", "escape"):
+                return
+            self.ptt_key.set(k)
+            self._ptt_hook()
+            self._save()
+            if hasattr(self, "ptt_key_btn") and self.ptt_key_btn.winfo_exists():
+                self.ptt_key_btn.config(text=f"Taste: {k}")
+        self._ask_key("Push-to-Talk-Taste", done)
 
     def _poll(self):
         T = self.T
@@ -2594,6 +3006,20 @@ class App(tk.Tk):
         if self.player.ended:
             self.player.ended = False
             self.next_track(True)
+        pl = self.player
+        if (pl.crossfade > 0 and pl.playing and pl.full and pl.xf is None and pl.data is not None
+                and (pl.end_at or len(pl.data)) - pl.pos < pl.crossfade * SR):
+            if getattr(self, "_xf_for", None) != self.current:
+                self._xf_for = self.current
+                self.next_track(True)       # naechsten Song schon starten -> weicher Uebergang
+        self._karaoke_tick()
+        self._overlay_tick()
+        self._tick = getattr(self, "_tick", 0) + 1
+        if getattr(self, "_remote_cache", None) is not None and self.remote.httpd and self._tick % 12 == 0:
+            try:
+                self._remote_cache["v"] = self._remote_state()
+            except Exception:
+                pass
         n = self.player.length
         pos = self.player.pos
         try:
@@ -2670,6 +3096,15 @@ class App(tk.Tk):
                 self.sounds.append(dict(name=title[:60], path=path))
                 self._render_sounds()
                 self.status_txt.set("✔ Im Soundboard: " + title)
+            elif target.startswith("pl:"):
+                name = target[3:]
+                self._add([path], to_view=False)
+                l = self.playlists.setdefault(name, [])
+                if path not in l:
+                    l.append(path)
+                self._render_songs()
+                self._save()
+                self.status_txt.set(f"✔ In „{name}“: " + title)
             else:
                 self._add([path])
                 self.status_txt.set("✔ Geladen: " + title)
@@ -2755,6 +3190,68 @@ class App(tk.Tk):
                 self.app_sel.set(pick)
             self.app_state.config(text=f"{len(vals)} App(s) gefunden" if vals else
                                   "keine App gefunden – spielt gerade etwas Ton ab?")
+        elif cmd == "remote_qr":
+            if getattr(self, "remote_qr", None) is not None and self.remote_qr.winfo_exists() and ImageTk:
+                ph = ImageTk.PhotoImage(arg)
+                self.remote_qr.config(image=ph)
+                self.remote_qr.image = ph
+        elif cmd == "spotify_ok":
+            name, tracks = arg
+            base, k = name, 2
+            while name in self.playlists and self.playlists[name]:
+                name, k = f"{base} {k}", k + 1
+            self.playlists.setdefault(name, [])
+            self._save()
+            if messagebox.askyesno(APP, f"🎧 „{name}“: {len(tracks)} Songs gefunden.\n\nAlle von YouTube laden? "
+                                        f"(dauert etwa {max(1, len(tracks) // 4)} Min.)"):
+                self.view = name
+                self.show("music")
+                self._render_songs()
+                self._yt_jobs([(t, "pl:" + name) for t in tracks])
+        elif cmd == "remote":
+            rc, v = arg
+            if rc == "play":
+                self.play_pause()
+            elif rc == "next":
+                self.next_track(False)
+            elif rc == "prev":
+                self.prev_track()
+            elif rc == "mic":
+                self.mic_on.set(not self.mic_on.get())
+                self.engine.mic_on = self.mic_on.get()
+            elif rc == "stopsfx":
+                self.engine.sfx.stop()
+            elif rc == "vol" and v is not None:
+                self.vol_music.set(max(0, min(200, float(v))))
+                self.player.volume = self.vol_music.get() / 100
+            elif rc == "song" and v is not None:
+                vis = self._visible()
+                i = int(v)
+                if 0 <= i < len(vis):
+                    self.play_from_view(vis[i])
+            elif rc == "sound" and v is not None:
+                self.play_sound(int(v))
+        elif cmd == "kara_lyrics":
+            path, d = arg
+            w = getattr(self, "kara", None)
+            if w is not None and w.winfo_exists() and w.k_path == path:
+                w.k_lines = [tuple(x) for x in (d.get("synced") or [])]
+                w.k_i = None
+                if not w.k_lines:
+                    w.k_cur.config(text="Kein zeitgenauer Songtext gefunden 😕")
+                    w.k_next.config(text=(d.get("plain") or "")[:120])
+        elif cmd == "sound":
+            k = next((n for n, x in enumerate(self.sounds) if x["path"] == arg), None)
+            if k is not None:
+                self.play_sound(k)
+        elif cmd == "key_read":
+            w, k, cb = arg
+            try:
+                w.destroy()
+            except Exception:
+                pass
+            if k:
+                cb(k)
         elif cmd == "dc_started":
             ok, err = arg
             if ok:
@@ -2771,7 +3268,11 @@ class App(tk.Tk):
             self._app_ui_state()
 
     def _close(self):
+        if getattr(self, "ov", None) is not None and self.ov.winfo_exists():
+            self.overlay_pos = [self.ov.winfo_x(), self.ov.winfo_y()]
         self._save()
+        if getattr(self, "remote", None):
+            self.remote.stop()
         try:
             self.appcap.stop()
             self.dccap.stop()

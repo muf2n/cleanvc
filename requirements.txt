@@ -10,3 +10,4 @@ proc-tap
 yt-dlp[default]
 imageio-ffmpeg
 faster-whisper
+qrcode

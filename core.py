@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.8.5"
+VERSION = "2.9.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -574,8 +574,8 @@ class PitchShifter:
 
 
 class VoiceFX:
-    EFFECTS = ["Normal", "Tief (Monster)", "Etwas tiefer", "Hoch (Chipmunk)",
-               "Etwas hoeher", "Roboter", "Funkgeraet", "Echo", "Halle"]
+    EFFECTS = ["Normal", "Tief (Monster)", "Etwas tiefer", "Hoch (Chipmunk)", "Etwas hoeher", "Anime",
+               "Daemon", "Alien", "Roboter", "Funkgeraet", "Telefon", "Echo", "Halle", "Stadion"]
 
     def __init__(self):
         self.effect = "Normal"
@@ -586,16 +586,40 @@ class VoiceFX:
         self.rzi = np.zeros(max(len(a), len(b)) - 1)
         self.ebuf = np.zeros(SR * 2, np.float32)
         self.ew = 0
+        self.big = np.zeros(SR * 3, np.float32)
+        self.bw = 0
 
     def set(self, name):
         self.effect = name
-        self.ps.ratio = {"Tief (Monster)": 0.70, "Etwas tiefer": 0.86,
-                         "Hoch (Chipmunk)": 1.55, "Etwas hoeher": 1.18}.get(name, 1.0)
+        self.ps.ratio = {"Tief (Monster)": 0.70, "Etwas tiefer": 0.86, "Hoch (Chipmunk)": 1.55,
+                         "Etwas hoeher": 1.18, "Anime": 1.32, "Daemon": 0.62, "Alien": 1.12}.get(name, 1.0)
+        self.big = np.zeros(SR * 3, np.float32)
+        self.bw = 0
 
     def process(self, x):
         e = self.effect
         if self.ps.ratio != 1.0:
-            return self.ps.process(x)
+            y = self.ps.process(x)
+            if e == "Daemon":           # tief + rau
+                return (np.tanh(y * 3.0) * 0.5).astype(np.float32)
+            if e == "Alien":            # leicht hoeher + schnelles Flattern
+                n = len(y)
+                t = self.rob_t + np.arange(n) / SR
+                self.rob_t = (self.rob_t + n / SR) % 1.0
+                return (y * (0.6 + 0.4 * np.sin(2 * np.pi * 9 * t))).astype(np.float32)
+            return y
+        if e == "Telefon":
+            y, self.rzi = signal.lfilter(self.rb, self.ra, x, zi=self.rzi)
+            return (np.clip(y * 2.2, -0.6, 0.6)).astype(np.float32)
+        if e == "Stadion":                # grosser Hall: mehrere Reflexionen
+            n, size = len(x), len(self.big)
+            idx = (self.bw + np.arange(n)) % size
+            y = x.copy()
+            for d, g in ((0.11, 0.5), (0.23, 0.38), (0.41, 0.28), (0.67, 0.18)):
+                y = y + g * self.big[(idx - int(SR * d)) % size]
+            self.big[idx] = x + 0.3 * self.big[(idx - int(SR * 0.53)) % size]
+            self.bw = (self.bw + n) % size
+            return (y * 0.6).astype(np.float32)
         if e == "Roboter":
             n = len(x)
             t = self.rob_t + np.arange(n) / SR
@@ -734,6 +758,46 @@ class SfxPlayer:
         return out * self.volume
 
 
+def _peak(f0, gain_db, q=0.9):
+    """Biquad-Glockenfilter (Mitten) nach RBJ-Cookbook."""
+    A = 10 ** (gain_db / 40)
+    w0 = 2 * np.pi * f0 / SR
+    alpha = np.sin(w0) / (2 * q)
+    cw = np.cos(w0)
+    b = [1 + alpha * A, -2 * cw, 1 - alpha * A]
+    a = [1 + alpha / A, -2 * cw, 1 - alpha / A]
+    return np.array(b) / a[0], np.array(a) / a[0]
+
+
+class MusicEQ:
+    """3-Band-Equalizer nur fuer die Musik (Bass 100 Hz, Mitten 1 kHz, Hoehen 6 kHz)."""
+
+    def __init__(self):
+        self.bass = self.mid = self.treble = 0.0
+        self._key = None
+        self.f = []
+
+    def _update(self):
+        key = (self.bass, self.mid, self.treble)
+        if key == self._key:
+            return
+        self._key = key
+        self.f = []
+        for g, mk in ((self.bass, lambda g: _shelf(100, g, "low")), (self.mid, lambda g: _peak(1000, g)),
+                      (self.treble, lambda g: _shelf(6000, g, "high"))):
+            if abs(g) > 0.1:
+                b, a = mk(g)
+                self.f.append([b, a, np.zeros((2, 2))])
+
+    def process(self, x):
+        self._update()
+        if not self.f:
+            return x
+        for st in self.f:
+            x, st[2] = signal.lfilter(st[0], st[1], x, axis=0, zi=st[2])
+        return x.astype(np.float32)
+
+
 class Player:
     def __init__(self):
         self.lock = threading.Lock()
@@ -753,6 +817,11 @@ class Player:
         self.cache = {}       # vorgeladene Songs: path -> fertiges Audio (fuer sofortigen Wechsel)
         self.token = 0        # zaehlt Ladevorgaenge hoch, alte (ueberholte) Ladevorgaenge werden verworfen
         self.fade_out = False
+        self.crossfade = 0.0  # Sekunden weicher Uebergang zum naechsten Song
+        self.xf = None        # [alte_daten, alte_pos, altes_limit, gesamt, rest] waehrend eines Uebergangs
+        self.full = False     # Song komplett geladen (fuer Crossfade-Zeitpunkt)
+        self.t0 = 0.0         # Songzeit (s) an Position 0 der Daten (fuer Karaoke)
+        self.eq = MusicEQ()
 
     @staticmethod
     def _decode(path):
@@ -792,6 +861,11 @@ class Player:
         with self.lock:
             if token != self.token:
                 return False
+            if (self.crossfade > 0 and self.data is not None and self.playing and not self.ended
+                    and (self.end_at or len(self.data)) - self.pos > SR // 2):
+                total = int(self.crossfade * SR)
+                self.xf = [self.data, self.pos, self.end_at or len(self.data), total, total]
+                self.fade_out = False
             self.data = data
             self.pos = pos
             self.end_at = end_at
@@ -806,9 +880,11 @@ class Player:
         with self.lock:
             self.token += 1
             token = self.token
-            if self.playing:
+            if self.playing and self.crossfade <= 0:
                 self.fade_out = True  # alten Song kurz ausblenden statt abzuhacken
             self.alt = None
+            self.full = False
+            self.t0 = 0.0
         end_at = int(end * SR) if end else 0
         if alt_path and os.path.exists(alt_path):
             raw, sr = self._decode(path)
@@ -817,6 +893,7 @@ class Player:
             alt = self._resample(araw, asr)
             n = min(len(data), len(alt))
             ok = self._install(data[:n], min(int(start * SR), n - 1), end_at, token)
+            self.full = True
             if ok:
                 with self.lock:
                     if token == self.token:
@@ -825,9 +902,11 @@ class Player:
             return ok
         if path in self.cache:
             data = self.cache[path]
+            self.full = True
             return self._install(data, min(int(start * SR), len(data) - 1), end_at, token)
         raw, sr = self._decode(path)
         if sr == SR:
+            self.full = True
             return self._install(np.ascontiguousarray(raw), min(int(start * SR), len(raw) - 1), end_at, token)
         # erst ein kurzes Stueck ab Startpunkt umrechnen und sofort abspielen ...
         g = np.gcd(sr, SR)
@@ -838,12 +917,14 @@ class Player:
         head = self._resample(raw[a:min(len(raw), b + pad)], sr)[:(b - a) * up // down]
         if not self._install(head, 0, max(0, end_at - a * up // down) if end_at else 0, token):
             return False
+        self.t0 = a / sr
         # ... dann den Rest im Hintergrund dranhaengen
         if b < len(raw):
             tail = self._resample(raw[b - pad:], sr)[pad * up // down:]
             with self.lock:
                 if token == self.token:
                     self.data = np.concatenate([self.data, tail])
+        self.full = True
         return True
 
     @property
@@ -882,12 +963,29 @@ class Player:
                     a = np.repeat(a.mean(axis=1, keepdims=True), 2, axis=1)
                     a, self.zi2 = signal.lfilter(self.hb, self.ha, a, axis=0, zi=self.zi2)
                 self.alt_chunk = (a * self.volume).astype(np.float32)
+            if self.xf is not None:       # Crossfade: alter Song blendet aus, neuer ein
+                od, op, ol, tot, left = self.xf
+                k = min(n, left)
+                oc = np.zeros((n, 2), np.float32)
+                seg = od[op:min(op + n, ol)]
+                oc[:len(seg)] = seg
+                g_old = np.linspace(left / tot, max(0, left - n) / tot, n, dtype=np.float32)
+                g_old[k:] = 0
+                chunk = chunk * (1 - g_old)[:, None] + oc * g_old[:, None]
+                self.xf[1] += n
+                self.xf[4] -= n
+                if self.xf[4] <= 0 or op + n >= ol:
+                    self.xf = None
+            chunk = self.eq.process(chunk)
             if self.voice_opt:
                 # Mono (Voice-Chat ist mono -> keine Ausloeschungen) + Bass-Filter gegen Matsch
                 mono = chunk.mean(axis=1, keepdims=True)
                 chunk = np.repeat(mono, 2, axis=1)
                 chunk, self.zi = signal.lfilter(self.hb, self.ha, chunk, axis=0, zi=self.zi)
             return (chunk * self.volume).astype(np.float32)
+
+    def song_time(self):
+        return self.t0 + self.pos / SR
 
 
 def _shelf(f0, gain_db, kind):
@@ -991,6 +1089,8 @@ class Engine:
         self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0
         self.dc_on = False
+        self.ptt = False              # Push-to-Talk: Mikro nur, solange die Taste gedrueckt ist
+        self.ptt_down = False
         self.preview = SfxPlayer()  # Vorhoeren beim Schneiden: nur Kopfhoerer, nicht Roblox
         self.peak = 0.0
         self.streams = []
@@ -1043,6 +1143,9 @@ class Engine:
             raw = self.mic_ring.read(frames, int(SR * (0.12 if self.stable else 0.06)))[:, 0]
             talk = float(np.sqrt(np.mean(raw ** 2)))      # Sprache direkt am Mikro messen (unabhaengig vom Regler)
             v = raw * self.mic_gain
+            if self.ptt and not self.ptt_down:
+                v = v * 0
+                talk = 0.0
             if not self.mic_on:
                 v[:] = 0
             v = self.mic_proc.process(v.astype(np.float32))

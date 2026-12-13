@@ -178,6 +178,7 @@ class App(tk.Tk):
         self.vol_sfx, self.vol_app = V.DoubleVar(value=90), V.DoubleVar(value=80)
         self.vol_dc = V.DoubleVar(value=100)
         self.lc_app, self.lc_dc = V.BooleanVar(value=False), V.BooleanVar(value=False)
+        self.lc_delay = V.DoubleVar(value=5)
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -262,6 +263,7 @@ class App(tk.Tk):
         self.engine.dc_vol = self.vol_dc.get() / 100
         self.lc_app.set(c.get("lc_app", False))
         self.lc_dc.set(c.get("lc_dc", False))
+        self.lc_delay.set(c.get("lc_delay", 5))
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
 
@@ -270,7 +272,7 @@ class App(tk.Tk):
         prof[self.target.get()] = self._collect_profile()
         cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
-                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
@@ -1602,10 +1604,34 @@ class App(tk.Tk):
         setattr(self, "lc_lbl_" + which, st)
 
     def _sync_lc(self):
+        mode = self.cen_mode.get()
+        snd = None
+        if mode == "sound":
+            x = next((x for x in self.sounds if x["name"] == self.cen_sound.get()), None)
+            key = x["path"] if x else None
+            if key and getattr(self, "_lc_snd_key", None) == key:
+                snd = self._lc_snd
+            elif key:
+                try:
+                    d, sr = sf.read(key, dtype="float32", always_2d=True)
+                    d = d.mean(axis=1)
+                    if sr != SR:
+                        g = np.gcd(sr, SR)
+                        d = core.signal.resample_poly(d, SR // g, sr // g).astype(np.float32)
+                    pk = float(np.max(np.abs(d))) or 1.0
+                    snd = (d / pk * 0.5).astype(np.float32)
+                    self._lc_snd_key, self._lc_snd = key, snd
+                except Exception:
+                    snd = None
         for ring in (self.engine.app_ring, self.engine.dc_ring):
-            ring.mode = "silence" if self.cen_mode.get() == "silence" else "beep"
+            ring.sound = snd
+            ring.mode = "silence" if mode == "silence" else ("sound" if snd is not None else "beep")
             ring.freq = float(self.cen_freq.get())
             ring.vol = float(self.cen_vol.get()) / 100 * 0.6
+            nd = float(round(self.lc_delay.get()))
+            if ring.enabled and nd > ring.delay + 0.2:
+                ring.filling = True        # mehr Verzoegerung -> kurz Puffer auffuellen
+            ring.delay = nd
 
     def _lc_apply(self, which=None):
         self._sync_lc()
@@ -1806,6 +1832,16 @@ class App(tk.Tk):
         self.switch(r, self.auto_censor, self._auto_changed).pack()
         r = self.setting_row(box, "Ersetzen durch", "Was statt dem Schimpfwort zu hören ist.", last=True)
         self.seg(r, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack()
+        box = self.section(col, "Live-Zensur (Spotify & Discord)")
+        r = self.setting_row(box, "Spotify / App-Sound live zensieren",
+                             "Schimpfwörter im App-Sound werden überpiept, bevor sie bei Roblox ankommen.")
+        self.switch(r, self.lc_app, lambda: self._lc_apply("app")).pack()
+        r = self.setting_row(box, "Discord-Call live zensieren",
+                             "Auch Musik/Stimmen aus deinem Discord-Call. Für normale Gespräche lieber aus (Verzögerung).")
+        self.switch(r, self.lc_dc, lambda: self._lc_apply("dc")).pack()
+        r = self.setting_row(box, "Verzögerung", "So viel später hört Roblox den Ton. Weniger = schneller, "
+                             "aber mehr Wörter können durchrutschen. Empfohlen: 5 s.", last=True)
+        self.mini_slider(r, self.lc_delay, lambda v: (self._sync_lc(), self._save()), maxv=8, unit=" s", minv=3).pack()
         box = self.section(col, "Piepton")
         r = self.setting_row(box, "Höhe", "Tiefer oder höher piepen.")
         self.mini_slider(r, self.cen_freq, lambda v: None, maxv=2000, unit=" Hz", minv=300).pack()

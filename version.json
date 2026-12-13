@@ -1,9 +1,9 @@
 {
- "version": "2.7.0",
- "notes": "Neu: Live-Zensur für Spotify/App-Sound und Discord-Call – Schimpfwörter werden live überpiept. Discord-Call-Fix, übersichtliche Einstellungen.",
+ "version": "2.7.1",
+ "notes": "Live-Zensur jetzt auch in Einstellungen → Zensur, mit Verzögerungs-Regler und eigenem Zensur-Sound.",
  "files": {
-  "core.py": "4a37448e75e66f3bb072cc57ec0c465234fc47f1c67135e4dc87a84f83484a1d",
-  "cleanvc.py": "bcba54ed1e93f192795a807c4c15f8006bab63cf61522b871239187d0a5ef3fd",
+  "core.py": "5bf044e03ffbd76112d0facdf338be5ca1e7fd9b63290facdf1a63ace5ae6685",
+  "cleanvc.py": "9bf064f3ccc336ae6c7e020cfeca8289934402110952c94dfd9cd93062628728",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }
 }

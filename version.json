@@ -1,9 +1,9 @@
 {
- "version": "3.7.3",
- "notes": "Mikro an/aus wird jetzt gespeichert und bleibt auch nach einem Neustart so.",
+ "version": "3.8.0",
+ "notes": "Soundboard: ✂ direkt auf jeder Kachel, Schnitt wird gespeichert, „Als neuen Sound“ speichern. Zensur: zweiter Durchgang auf Englisch für Songs in anderen Sprachen (z. B. Gangnam Style).",
  "files": {
-  "core.py": "d599cbefe7014fcafa6b3d8a2126be9f153414c7189bb27fc6d69174890f327a",
-  "cleanvc.py": "92df49c37e55c474c5a3c66ad86f8c3d2722368a33b43435eb1b16c4b9ad5e98",
+  "core.py": "8f242ab7e5eb98e44428ff02982b4097f6e00f19df3b948cbcddb117aba4d916",
+  "cleanvc.py": "d25633c35cc270f94eee2007597a3d51902063fca9fa0e2d3d74c6a9ec68176a",
   "extras.py": "ab583e0582841c4794857c9a4703a4fe5f175b48e80cdfe071382f482d704a45",
   "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }

@@ -2701,7 +2701,7 @@ class App(tk.Tk):
     # ───────────── Seite: Soundboard ─────────────
     def _page_sounds(self, page):
         T = self.T
-        top = self.header(page, "Soundboard", "Klick = abspielen · Rechtsklick = Taste zuweisen, Loop, Schneiden", "🔊")
+        top = self.header(page, "Soundboard", "Klick = abspielen · ✂ = schneiden · ⋮ oder Rechtsklick = Taste, Loop, Umbenennen", "🔊")
         self.btn(top, "■  Alle stoppen", self.engine.sfx.stop, accent=True, small=True).pack(side="left")
         bar = RoundBox.make(page, T["panel"], radius=18, pad=10)
         bar.pack(fill="x", pady=(0, 10))
@@ -2768,6 +2768,14 @@ class App(tk.Tk):
         for w in (f, ic, nl, bl):
             w.bind("<Button-1>", lambda e, k=i: self.play_sound(k))
             w.bind("<Button-3>", lambda e, k=i: self._sound_menu(e, k))
+        tools = tk.Frame(f, bg=T["panel"])
+        tools.place(relx=1.0, x=4, y=-6, anchor="ne") if False else tools.place(relx=1.0, x=8, y=-8, anchor="ne")
+        for txt, cb in (("✂", lambda e, k=i: self.cut_sound(k)), ("⋮", lambda e, k=i: self._sound_menu(e, k))):
+            b = tk.Label(tools, text=txt, bg=T["panel"], fg=T["muted"], font=(FONT, 11, "bold"), padx=3, cursor="hand2")
+            b.pack(side="left")
+            b.bind("<Button-1>", cb)
+            b.bind("<Enter>", lambda e, w=b: w.config(fg=T["fg"]))
+            b.bind("<Leave>", lambda e, w=b: w.config(fg=T["muted"]))
         f.icon, f.playing = ic, playing
         return f
 
@@ -4006,8 +4014,34 @@ class App(tk.Tk):
 
         def save(a, b):
             snd["start"], snd["end"] = a, b
+            if not a and b is None:
+                snd.pop("start", None)
+                snd.pop("end", None)
             self._render_sounds()
-        self._cut_dialog(snd["path"], snd["name"], snd.get("start", 0), snd.get("end"), save)
+            self._save()
+            self.status_txt.set(f"✂ Geschnitten: {snd['name']}")
+
+        def save_new(a, b):
+            """Ausschnitt als eigenen, neuen Sound speichern (Original bleibt)."""
+            try:
+                data, sr = sf.read(snd["path"], dtype="float32", always_2d=True)
+                part = data[int(a * sr):int((b if b else len(data) / sr) * sr)]
+                os.makedirs(SOUND_DIR, exist_ok=True)
+                base = re.sub(r'[\\/:*?"<>|]+', "", snd["name"])[:50] or "Sound"
+                dst = os.path.join(SOUND_DIR, base + " (Schnitt).wav")
+                k = 2
+                while os.path.exists(dst):
+                    dst = os.path.join(SOUND_DIR, f"{base} (Schnitt {k}).wav")
+                    k += 1
+                sf.write(dst, part, sr)
+            except Exception as e:
+                messagebox.showerror(APP, f"Konnte nicht speichern:\n{e}")
+                return
+            self.sounds.insert(i + 1, dict(name=os.path.splitext(os.path.basename(dst))[0], path=dst))
+            self._render_sounds()
+            self._save()
+            self.status_txt.set("✂ Neuer Sound angelegt: " + os.path.basename(dst))
+        self._cut_dialog(snd["path"], snd["name"], snd.get("start", 0), snd.get("end"), save, on_save_new=save_new)
 
     def cut_song(self):
         if not (0 <= self.sel < len(self.playlist)):
@@ -4024,7 +4058,7 @@ class App(tk.Tk):
             self._rerow(self.sel)
         self._cut_dialog(path, os.path.splitext(os.path.basename(path))[0], st, en or None, save)
 
-    def _cut_dialog(self, path, name, start, end, on_save):
+    def _cut_dialog(self, path, name, start, end, on_save, on_save_new=None):
         T = self.T
         try:
             data, sr = sf.read(path, dtype="float32", always_2d=True)
@@ -4099,16 +4133,39 @@ class App(tk.Tk):
         bt.pack(pady=(4, 14))
 
         def preview():
+            import time as _t
             self.engine.preview.stop()
             self.engine.preview.play(path, st["a"], st["b"])
+            st["pv"] = (_t.time(), st["a"], st["b"])
+            tick_head()
+
+        def tick_head():
+            import time as _t
+            cv.delete("head")
+            pv = st.get("pv")
+            if not pv or not win.winfo_exists():
+                return
+            t = pv[1] + (_t.time() - pv[0])
+            if t >= pv[2]:
+                st["pv"] = None
+                return
+            x = t2x(t)
+            cv.create_line(x, 0, x, H, fill="#ffffff", width=2, tags="head")
+            win.after(40, tick_head)
 
         def save():
             self.engine.preview.stop()
             on_save(round(st["a"], 2), None if st["b"] >= dur - 0.05 else round(st["b"], 2))
             win.destroy()
         self.btn(bt, "▶ Vorhören", preview).pack(side="left", padx=3)
-        self.btn(bt, "■ Stopp", self.engine.preview.stop).pack(side="left", padx=3)
+        self.btn(bt, "■ Stopp", lambda: (self.engine.preview.stop(), st.update(pv=None), cv.delete("head"))).pack(side="left", padx=3)
         self.btn(bt, "Zurücksetzen", lambda: (st.update(a=0.0, b=dur), redraw())).pack(side="left", padx=3)
+        if on_save_new:
+            def save_new():
+                self.engine.preview.stop()
+                on_save_new(round(st["a"], 2), None if st["b"] >= dur - 0.05 else round(st["b"], 2))
+                win.destroy()
+            self.btn(bt, "＋ Als neuen Sound", save_new).pack(side="left", padx=3)
         self.btn(bt, "✔ Speichern", save, accent=True).pack(side="left", padx=3)
         win.protocol("WM_DELETE_WINDOW", lambda: (self.engine.preview.stop(), win.destroy()))
         redraw()

@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.7.3"
+VERSION = "3.8.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -1906,14 +1906,21 @@ def cached_words(path):
     return None
 
 
-def transcribe_words(path, progress, hot=()):
-    """Spracherkennung mit Wort-Zeitstempeln: [{"s":start, "e":ende, "w":wort}] (zwischengespeichert)."""
-    c = cached_words(path)
-    if c is not None:
-        return c
+def transcribe_words(path, progress, hot=(), lang=None):
+    """Spracherkennung mit Wort-Zeitstempeln: [{"s":start, "e":ende, "w":wort}] (zwischengespeichert).
+    lang="en" erzwingt Englisch (fuer englische Woerter in z. B. koreanischen Songs)."""
+    cfile = _lyr_file(path, "asr" if not lang else "asr_" + lang)
+    if os.path.exists(cfile):
+        try:
+            with open(cfile, encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            pass
     model = _whisper_model(progress)
-    progress("🎤 Erkenne Songtext …")
+    progress("🎤 Erkenne Songtext …" if not lang else "🎤 Zweiter Durchgang (Englisch) …")
     kw = dict(word_timestamps=True, vad_filter=False, beam_size=5)
+    if lang:
+        kw["language"] = lang
     if hot:
         kw["hotwords"] = " ".join(hot)
     raw, sr = sf.read(path, dtype="float32", always_2d=True)
@@ -1928,7 +1935,7 @@ def transcribe_words(path, progress, hot=()):
         progress(f"🎤 Erkenne Songtext … {min(99, int(seg.end / dur * 100))}%")
         for w in (seg.words or []):
             words.append(dict(s=round(w.start, 3), e=round(w.end, 3), w=w.word.strip()))
-    with open(_lyr_file(path, "asr"), "w", encoding="utf-8") as fh:
+    with open(cfile, "w", encoding="utf-8") as fh:
         json.dump(words, fh, ensure_ascii=False)
     return words
 
@@ -1967,14 +1974,29 @@ def locate_words(path, picks, progress):
 
 def find_bad_words(path, progress, lyrics_hint=""):
     """Spracherkennung mit Wort-Zeitstempeln + zeitgenauer Songtext als Absicherung. Gibt [(start, ende, wort)] zurueck."""
-    synced = get_lyrics(path)["synced"]
+    ly = get_lyrics(path)
+    synced = ly["synced"]
     if synced and not lyrics_hint:
         lyrics_hint = "\n".join(t for _, t in synced)
+    if not lyrics_hint:
+        lyrics_hint = ly.get("plain") or ""
+    if not lyrics_hint:
+        # z. B. Musikvideo (laenger als der Song): Songtext ohne Laengen-Vergleich holen
+        name = re.sub(r"\s+\d+$", "", _clean_title(os.path.splitext(os.path.basename(path))[0]))
+        lyrics_hint = _fetch_lyrics(name, 0) or _fetch_lyrics(re.sub(r"\(.*?\)", "", name).strip(), 0) or ""
     hot = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics_hint or "")} |
                  ({m.group(0).lower() for m in _RBX_RE.finditer(lyrics_hint or "")} if ROBLOX_RULES else set()))
     hits = []
     tw = list(transcribe_words(path, progress, hot))
     hit = bad_word_indices([w["w"] for w in tw])
+    if not hit and hot:
+        # Songtext hat verbotene Woerter, Erkennung hat keine gehoert (z. B. koreanischer Song mit
+        # englischen Stellen) -> nochmal gezielt auf Englisch abhoeren
+        try:
+            tw = list(transcribe_words(path, progress, hot, lang="en"))
+            hit = bad_word_indices([w["w"] for w in tw])
+        except Exception:
+            pass
     for k, w in enumerate(tw):
         if k in hit:
             hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["w"]))

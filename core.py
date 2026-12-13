@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.4.3"
+VERSION = "3.5.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -135,6 +135,43 @@ def _find_js_runtime():
     return None
 
 
+def list_playlist(url):
+    """Liest alle Eintraege einer YouTube-Playlist / eines SoundCloud-Sets (ohne Download).
+    Rueckgabe: (name, [link, ...])."""
+    import importlib
+    try:
+        import yt_dlp
+    except ImportError:
+        _pip("yt-dlp[default]", "imageio-ffmpeg")
+        importlib.invalidate_caches()
+        import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True}
+    js = _find_js_runtime()
+    if js:
+        opts["js_runtimes"] = {js[0]: {"path": js[1]}}
+    with yt_dlp.YoutubeDL(opts) as y:
+        info = y.extract_info(url, download=False)
+    ents = [e for e in (info.get("entries") or []) if e]
+    links = []
+    for e in ents:
+        u = e.get("url") or e.get("webpage_url") or ""
+        if u and not u.startswith("http") and e.get("id"):
+            u = "https://www.youtube.com/watch?v=" + e["id"]
+        if u:
+            links.append(u)
+    if not links:
+        raise RuntimeError("Keine Songs in der Playlist gefunden (ist sie öffentlich?)")
+    return (info.get("title") or "Playlist")[:40], links
+
+
+def is_playlist_link(url):
+    u = url.lower()
+    # Ein einzelnes Video aus einer Playlist (watch?v=...&list=...) bleibt ein einzelner Song
+    return u.startswith("http") and (("list=" in u and ("youtube." in u or "youtu.be" in u) and "v=" not in u)
+                                     or ("soundcloud.com" in u and "/sets/" in u)
+                                     or ("bandcamp.com" in u and "/album/" in u))
+
+
 def yt_to_mp3(url, progress):
     """Laedt die Tonspur eines YouTube-Videos und speichert sie als MP3. Rueckgabe: (pfad, titel)."""
     import subprocess
@@ -157,7 +194,7 @@ def yt_to_mp3(url, progress):
         if d.get("status") == "downloading":
             tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             pct = d.get("downloaded_bytes", 0) / tot * 100 if tot else 0
-            progress(f"⬇ Lade von YouTube … {pct:.0f}%")
+            progress(f"⬇ Lade … {pct:.0f}%")
 
     opts = {"format": "bestaudio/best", "outtmpl": os.path.join(YT_DIR, "%(id)s.%(ext)s"), "noplaylist": True,
             "quiet": True, "no_warnings": True, "progress_hooks": [hook], "noprogress": True}

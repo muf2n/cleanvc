@@ -438,3 +438,96 @@ class DiscordStatus:
         self.rpc = None
         self._last = None
         return True
+
+
+# ───────────────────────── Links von Musik-Diensten auflösen ─────────────────────────
+# Spotify, Apple Music, Deezer, Tidal, Amazon Music sind kopiergeschuetzt -> nur den Namen holen
+# und den Song dann ueber YouTube laden. SoundCloud, TikTok, Bandcamp, YouTube (Music) usw. laedt yt-dlp direkt.
+META_SITES = ("open.spotify.com", "spotify.link", "music.apple.com", "deezer.com", "deezer.page.link", "dzr.page.link",
+              "tidal.com", "music.amazon.", "amazon.de/music", "amazon.com/music")
+
+
+def is_meta_link(text):
+    t = text.strip().lower()
+    return t.startswith("http") and any(s in t for s in META_SITES)
+
+
+def _get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120",
+                                               "Accept-Language": "de,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.geturl(), r.read().decode("utf-8", "replace")
+
+
+def _og(html, prop):
+    m = re.search(r'<meta[^>]+property="%s"[^>]+content="([^"]*)"' % re.escape(prop), html) or \
+        re.search(r'<meta[^>]+content="([^"]*)"[^>]+property="%s"' % re.escape(prop), html)
+    import html as _h
+    return _h.unescape(m.group(1)).strip() if m else ""
+
+
+def resolve_music_link(url):
+    """Rueckgabe: (name, ["Kuenstler - Titel", ...]). Ein einzelner Song -> Liste mit 1 Eintrag."""
+    url = url.strip()
+    low = url.lower()
+    if "spotify" in low:
+        if "spotify.link" in low:                      # Kurzlink -> echte Adresse
+            url, _ = _get(url)
+        return spotify_tracks(url)
+    if "deezer" in low or "dzr.page.link" in low:
+        if "page.link" in low:
+            url, _ = _get(url)
+        m = re.search(r"deezer\.com/(?:\w{2}/)?(track|album|playlist)/(\d+)", url)
+        if not m:
+            raise ValueError("Deezer-Link nicht erkannt")
+        kind, did = m.groups()
+        if kind == "track":
+            _, js = _get(f"https://api.deezer.com/track/{did}")
+            d = json.loads(js)
+            return d.get("title", "Deezer"), [f"{d.get('artist', {}).get('name', '')} - {d.get('title', '')}".strip(" -")]
+        _, js = _get(f"https://api.deezer.com/{kind}/{did}")
+        d = json.loads(js)
+        name = d.get("title") or "Deezer"
+        _, js = _get(f"https://api.deezer.com/{kind}/{did}/tracks?limit=500")
+        tr = json.loads(js).get("data") or []
+        return name[:40], [f"{t.get('artist', {}).get('name', '')} - {t.get('title', '')}".strip(" -") for t in tr]
+    # Apple Music, Tidal, Amazon: Seite lesen
+    _, html = _get(url)
+    tracks, name = [], ""
+    for blk in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S):
+        try:
+            d = json.loads(blk)
+        except Exception:
+            continue
+        for item in (d if isinstance(d, list) else [d]):
+            if not isinstance(item, dict):
+                continue
+            name = name or item.get("name", "")
+            artist = item.get("byArtist")
+            if isinstance(artist, list):
+                artist = artist[0] if artist else {}
+            a_name = artist.get("name", "") if isinstance(artist, dict) else ""
+            for t in item.get("tracks") or item.get("track") or []:
+                if isinstance(t, dict) and t.get("name"):
+                    ta = t.get("byArtist") or {}
+                    if isinstance(ta, list):
+                        ta = ta[0] if ta else {}
+                    tracks.append(f"{ta.get('name', a_name)} - {t['name']}".strip(" -"))
+            if item.get("@type") in ("MusicRecording", "Song") and item.get("name") and not tracks:
+                tracks.append(f"{a_name} - {item['name']}".strip(" -"))
+    if not tracks:
+        t = _og(html, "og:title") or re.sub(r"<.*?>", "", (re.search(r"<title>(.*?)</title>", html, re.S) or [None, ""])[1])
+        t = re.sub(r"\s*[\-–|]\s*(Apple Music|TIDAL|Amazon Music).*$", "", t)
+        t = re.sub(r"\s+(bei|on|auf)\s+(Apple Music|TIDAL|Amazon Music)\s*$", "", t, flags=re.I)
+        t = re.sub(r"^(.*?)\s+(von|by)\s+(.*)$", r"\3 - \1", t)          # "Song von Künstler" -> "Künstler - Song"
+        if t.strip():
+            tracks = [t.strip()]
+            name = name or t.strip()
+    if not tracks:
+        raise RuntimeError("Konnte keinen Song aus dem Link lesen.")
+    seen, out = set(), []
+    for t in tracks:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return (name or "Import")[:40], out

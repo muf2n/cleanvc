@@ -1421,7 +1421,7 @@ class App(tk.Tk):
                        relief="flat", font=(FONT, 10), highlightthickness=0)
         ent.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
         ent.bind("<Return>", lambda e: self.yt_download("playlist"))
-        self._placeholder(ent, self.yt_var, "🔎  YouTube-Link oder Songname eingeben …")
+        self._placeholder(ent, self.yt_var, "🔎  Songname oder Link (YouTube, Spotify, SoundCloud, Apple Music, Deezer …) – auch ganze Playlisten")
         self.btn(sr, "⬇  Laden", lambda: self.yt_download("playlist"), accent=True).pack(side="left", padx=2)
         self.btn(sr, "📥 Mehrere", self.batch_dialog).pack(side="left", padx=2)
         self.btn(sr, "+ Dateien", self.add_files).pack(side="left", padx=2)
@@ -3577,6 +3577,36 @@ class App(tk.Tk):
             messagebox.showinfo(APP, "Bitte einen YouTube-Link oder Namen eingeben.")
             return
         var.set("")
+        if extras is not None and extras.is_meta_link(q):
+            # Spotify / Apple Music / Deezer / Tidal: Namen holen, dann ueber YouTube laden
+            self.status_txt.set("🔎 Lese Link …")
+
+            def work():
+                try:
+                    name, tracks = extras.resolve_music_link(q)
+                except Exception as e:
+                    self.hotq.put(("error", f"Link konnte nicht gelesen werden:\n{e}"))
+                    return
+                if len(tracks) == 1 or target != "playlist":
+                    self.hotq.put(("status", f"🎵 Gefunden: {tracks[0]}"))
+                    self._yt_jobs([(tracks[0], target)])
+                else:
+                    self.hotq.put(("spotify_ok", (name, tracks)))
+            threading.Thread(target=work, daemon=True).start()
+            return
+        if core.is_playlist_link(q) and target == "playlist":
+            # komplette YouTube-Playlist / SoundCloud-Set
+            self.status_txt.set("🔎 Lese Playlist …")
+
+            def work_pl():
+                try:
+                    name, links = core.list_playlist(q)
+                except Exception as e:
+                    self.hotq.put(("error", f"Playlist konnte nicht gelesen werden:\n{e}"))
+                    return
+                self.hotq.put(("spotify_ok", (name, links)))
+            threading.Thread(target=work_pl, daemon=True).start()
+            return
         self.status_txt.set("⬇ Starte Download …")
         self._yt_jobs([(q, target)])
 
@@ -4348,7 +4378,7 @@ class App(tk.Tk):
                 name, k = f"{base} {k}", k + 1
             self.playlists.setdefault(name, [])
             self._save()
-            if messagebox.askyesno(APP, f"🎧 „{name}“: {len(tracks)} Songs gefunden.\n\nAlle von YouTube laden? "
+            if messagebox.askyesno(APP, f"🎧 „{name}“: {len(tracks)} Songs gefunden.\n\nAlle laden und als Playlist anlegen? "
                                         f"(dauert etwa {max(1, len(tracks) // 4)} Min.)"):
                 self.view = name
                 self.show("music")

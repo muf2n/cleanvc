@@ -1,10 +1,10 @@
 {
- "version": "3.4.3",
- "notes": "Stabiler: Spiel-Erkennung und Discord-Status laufen sicherer im Hintergrund.",
+ "version": "3.5.0",
+ "notes": "Neu: Links von Spotify, Apple Music, Deezer, Tidal, SoundCloud, TikTok, Bandcamp … einfügen – auch ganze Playlisten (YouTube-Playlisten, SoundCloud-Sets, Spotify/Deezer/Apple-Playlisten).",
  "files": {
-  "core.py": "4e7b90e57ff35a64d59307f356e54a28237cc90fa9bc0445a30dc6f988cba799",
-  "cleanvc.py": "c91190b434c41967c2a9cc1d926666aae053e696287103f4facb26d0ed26555d",
-  "extras.py": "b4bcb99771057bf5ce52f46237c4f5019a383f8af5a813f3a1bbc2d18b9be386",
+  "core.py": "067b7c13396cb960488a3725cbbed5a1e7d51791a95dbad4e4f3bf42ec3acfc3",
+  "cleanvc.py": "3964c9dae33f8726fba3e3a97636d265b0dab09028b3a9b9675bf3fa38f56828",
+  "extras.py": "3baeeafa24b3e303864bebad35782a463854a418991cf1512ff64171c116775c",
   "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
  }
 }

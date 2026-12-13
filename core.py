@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.7.1"
+VERSION = "2.8.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -346,7 +346,8 @@ class LiveCensor:
     HOT = ("fuck", "fucking", "shit", "bitch", "nigga", "motherfucker", "dick", "pussy", "ass",
            "Scheiße", "Fotze", "Hurensohn", "Wichser", "Schlampe", "Fick")
 
-    def __init__(self, seconds=40):
+    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003):
+        self.model_name, self.win_s, self.step_s, self.gate = model, win, step, gate
         self.size = SR * seconds
         self.buf = np.zeros((self.size, 2), np.float32)
         self.wabs = 0
@@ -443,14 +444,14 @@ class LiveCensor:
         import time as _t
         try:
             self.status = "lade Spracherkennung …"
-            model = _whisper_model(lambda m: setattr(self, "status", m))
+            model = _whisper_model(lambda m: setattr(self, "status", m), self.model_name)
         except Exception as e:
             self.status = f"Fehler: {e}"
             self.enabled = False
             return
         self.status = "aktiv"
         last = self.wabs
-        win, step = int(6 * SR), int(1.5 * SR)
+        win, step = int(self.win_s * SR), int(self.step_s * SR)
         while self.enabled:
             if self.wabs - last < step:
                 _t.sleep(0.15)
@@ -461,7 +462,7 @@ class LiveCensor:
                 chunk = self._get(last - n, n)
             start_abs = last - n
             mono = chunk.mean(axis=1)
-            if float(np.sqrt(np.mean(mono ** 2))) < 0.003:
+            if float(np.sqrt(np.mean(mono ** 2))) < self.gate:
                 continue
             g = np.gcd(SR, 16000)
             m16 = signal.resample_poly(mono, 16000 // g, SR // g).astype(np.float32)
@@ -474,7 +475,7 @@ class LiveCensor:
                 self.status = f"Fehler: {e}"
                 continue
             took = _t.time() - t0
-            self.slow = took > self.delay - 2.0
+            self.slow = took > max(0.5, self.delay - self.step_s - 0.5)
             new = []
             for w in words:
                 if BAD_RE.search(w.word.strip()):
@@ -942,6 +943,8 @@ class Engine:
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
+        self.mic_lc = LiveCensor(seconds=20, model="base", win=3.0, step=0.4, gate=0.01)  # eigenes Mikro
+        self.mic_lc.delay = 2.0
         self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0
         self.dc_on = False
@@ -1001,6 +1004,11 @@ class Engine:
                 v[:] = 0
             v = self.mic_proc.process(v.astype(np.float32))
             v = self.fx.process(v)
+            if self.mic_lc.enabled:
+                # Live-Zensur fuers eigene Mikro: Stimme kurz verzoegern, Schimpfwoerter ueberpiepen
+                self.mic_lc.write(np.repeat(v[:, None], 2, axis=1))
+                v = self.mic_lc.read(frames, SR)[:, 0].copy()
+                talk = float(np.sqrt(np.mean(v ** 2))) / max(0.1, self.mic_gain)
             m = self.player.render(frames)
             m_alt = self.player.alt_chunk if not self.hear_beep else None
 
@@ -1315,14 +1323,15 @@ _WHISPER = {}
 _WHISPER_LOCK = threading.Lock()
 
 
-def _whisper_model(progress):
+def _whisper_model(progress, name="small"):
     with _WHISPER_LOCK:
-        return _whisper_model_inner(progress)
+        return _whisper_model_inner(progress, name)
 
 
-def _whisper_model_inner(progress):
-    if "m" in _WHISPER:
-        return _WHISPER["m"]
+def _whisper_model_inner(progress, name="small"):
+    key = "m" if name == "small" else name
+    if key in _WHISPER:
+        return _WHISPER[key]
     try:
         from faster_whisper import WhisperModel
     except ImportError:
@@ -1331,9 +1340,9 @@ def _whisper_model_inner(progress):
         import importlib
         importlib.invalidate_caches()
         from faster_whisper import WhisperModel
-    progress("⚙ Lade Sprachmodell (einmalig ca. 500 MB) …")
-    _WHISPER["m"] = WhisperModel("small", device="cpu", compute_type="int8")
-    return _WHISPER["m"]
+    progress("⚙ Lade Sprachmodell (einmalig ca. 500 MB) …" if name == "small" else "⚙ Lade schnelles Sprachmodell (einmalig ca. 150 MB) …")
+    _WHISPER[key] = WhisperModel(name, device="cpu", compute_type="int8")
+    return _WHISPER[key]
 
 
 def make_beep(n, freq=1000, vol=0.5):

@@ -179,6 +179,8 @@ class App(tk.Tk):
         self.vol_dc = V.DoubleVar(value=100)
         self.lc_app, self.lc_dc = V.BooleanVar(value=False), V.BooleanVar(value=False)
         self.lc_delay = V.DoubleVar(value=5)
+        self.lc_mic, self.lc_mic_delay = V.BooleanVar(value=False), V.DoubleVar(value=2)
+        self.lc_speed = V.StringVar(value="fast")
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -264,6 +266,9 @@ class App(tk.Tk):
         self.lc_app.set(c.get("lc_app", False))
         self.lc_dc.set(c.get("lc_dc", False))
         self.lc_delay.set(c.get("lc_delay", 5))
+        self.lc_mic.set(c.get("lc_mic", False))
+        self.lc_mic_delay.set(c.get("lc_mic_delay", 2))
+        self.lc_speed.set(c.get("lc_speed", "fast"))
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
 
@@ -272,7 +277,7 @@ class App(tk.Tk):
         prof[self.target.get()] = self._collect_profile()
         cfg = dict(mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
-                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
+                   app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
                    cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
@@ -1283,6 +1288,7 @@ class App(tk.Tk):
         r2 = tk.Frame(top, bg=T["panel"])
         r2.pack(fill="x")
         self.toggle(r2, "🎙 Mikro an  (F8)", self.mic_on, lambda: setattr(self.engine, "mic_on", self.mic_on.get())).pack(side="left")
+        self.toggle(r2, "🧼 Schimpfwörter live überpiepen", self.lc_mic, lambda: self._lc_apply("mic")).pack(side="left", padx=(12, 0))
         self.toggle(r2, "🎧 Mich selbst hören", self.mon_voice,
                     lambda: setattr(self.engine, "mon_voice", self.mon_voice.get())).pack(side="left", padx=20)
         cols = tk.Frame(page, bg=T["bg"])
@@ -1623,19 +1629,38 @@ class App(tk.Tk):
                     self._lc_snd_key, self._lc_snd = key, snd
                 except Exception:
                     snd = None
-        for ring in (self.engine.app_ring, self.engine.dc_ring):
+        fast = self.lc_speed.get() == "fast"
+        E = self.engine
+        for ring, prm in ((E.app_ring, ("base", 4.0, 0.6) if fast else ("small", 6.0, 1.5)),
+                          (E.dc_ring, ("base", 4.0, 0.6) if fast else ("small", 6.0, 1.5)),
+                          (E.mic_lc, ("tiny", 2.5, 0.3) if fast else ("base", 3.0, 0.4))):
+            ring.model_name, ring.win_s, ring.step_s = prm
+        for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
             ring.sound = snd
             ring.mode = "silence" if mode == "silence" else ("sound" if snd is not None else "beep")
             ring.freq = float(self.cen_freq.get())
             ring.vol = float(self.cen_vol.get()) / 100 * 0.6
-            nd = float(round(self.lc_delay.get()))
+            nd = round(float(self.lc_mic_delay.get() if ring is self.engine.mic_lc else self.lc_delay.get()) * 2) / 2
             if ring.enabled and nd > ring.delay + 0.2:
                 ring.filling = True        # mehr Verzoegerung -> kurz Puffer auffuellen
             ring.delay = nd
 
+    def _lc_speed_changed(self):
+        fast = self.lc_speed.get() == "fast"
+        self.lc_delay.set(3 if fast else 5)
+        self.lc_mic_delay.set(1.5 if fast else 2)
+        self._sync_lc()
+        for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
+            if ring.enabled:               # mit dem anderen Modell neu starten
+                ring.set_enabled(False)
+                threading.Thread(target=lambda r=ring: (__import__("time").sleep(0.5), r.set_enabled(True)),
+                                 daemon=True).start()
+        self._save()
+
     def _lc_apply(self, which=None):
         self._sync_lc()
-        for w, var, ring in (("app", self.lc_app, self.engine.app_ring), ("dc", self.lc_dc, self.engine.dc_ring)):
+        for w, var, ring in (("app", self.lc_app, self.engine.app_ring), ("dc", self.lc_dc, self.engine.dc_ring),
+                             ("mic", self.lc_mic, self.engine.mic_lc)):
             if which in (None, w) and ring.enabled != var.get():
                 ring.set_enabled(var.get())
         self._save()
@@ -1734,8 +1759,9 @@ class App(tk.Tk):
     def mini_slider(self, parent, var, cb, maxv=100, unit="%", minv=0, length=220):
         T = self.T
         f = tk.Frame(parent, bg=parent["bg"])
-        val = self.lbl(f, f"{int(var.get())}{unit}", 9, muted=True, bg=parent["bg"], width=7)
-        var.trace_add("write", lambda *a: val.config(text=f"{int(var.get())}{unit}") if val.winfo_exists() else None)
+        fmtv = (lambda x: f"{round(x * 2) / 2:g}{unit}") if unit == " s" else (lambda x: f"{int(x)}{unit}")
+        val = self.lbl(f, fmtv(var.get()), 9, muted=True, bg=parent["bg"], width=7)
+        var.trace_add("write", lambda *a: val.config(text=fmtv(var.get())) if val.winfo_exists() else None)
         Slider(f, var, maxv, lambda v: cb(float(v)), T, length=length, minv=minv).pack(side="left")
         val.pack(side="left", padx=(6, 0))
         return f
@@ -1832,16 +1858,28 @@ class App(tk.Tk):
         self.switch(r, self.auto_censor, self._auto_changed).pack()
         r = self.setting_row(box, "Ersetzen durch", "Was statt dem Schimpfwort zu hören ist.", last=True)
         self.seg(r, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack()
-        box = self.section(col, "Live-Zensur (Spotify & Discord)")
+        box = self.section(col, "Live-Zensur (Spotify, Discord & dein Mikro)")
+        r = self.setting_row(box, "Geschwindigkeit", "⚡ Schnell = kleinere Erkennung, wenig Verzögerung (Spotify ~3 s, Mikro ~1,5 s). "
+                             "🎯 Genau = erkennt mehr, aber mehr Verzögerung (~5 s / ~2 s).")
+        self.seg(r, self.lc_speed, [("fast", "⚡ Schnell"), ("normal", "🎯 Genau")], cmd=self._lc_speed_changed).pack()
         r = self.setting_row(box, "Spotify / App-Sound live zensieren",
                              "Schimpfwörter im App-Sound werden überpiept, bevor sie bei Roblox ankommen.")
         self.switch(r, self.lc_app, lambda: self._lc_apply("app")).pack()
         r = self.setting_row(box, "Discord-Call live zensieren",
                              "Auch Musik/Stimmen aus deinem Discord-Call. Für normale Gespräche lieber aus (Verzögerung).")
         self.switch(r, self.lc_dc, lambda: self._lc_apply("dc")).pack()
-        r = self.setting_row(box, "Verzögerung", "So viel später hört Roblox den Ton. Weniger = schneller, "
-                             "aber mehr Wörter können durchrutschen. Empfohlen: 5 s.", last=True)
-        self.mini_slider(r, self.lc_delay, lambda v: (self._sync_lc(), self._save()), maxv=8, unit=" s", minv=3).pack()
+        r = self.setting_row(box, "Verzögerung Spotify/Discord", "So viel später hört Roblox den Ton. Weniger = schneller, "
+                             "aber mehr Wörter können durchrutschen.")
+        self.mini_slider(r, self.lc_delay, lambda v: (self._sync_lc(), self._save()), maxv=8, unit=" s", minv=2).pack()
+        r = self.setting_row(box, "🎙 Mein Mikro live zensieren",
+                             "Wenn DU ein Schimpfwort sagst, hören die anderen den Piepton. Deine Stimme kommt dafür "
+                             "kurz später an (siehe Verzögerung Mikro).")
+        self.switch(r, self.lc_mic, lambda: self._lc_apply("mic")).pack()
+        self.lc_lbl_mic = self.lbl(box, "", 8, bg=self.T["panel"])
+        self.lc_lbl_mic.pack(anchor="w", padx=18)
+        r = self.setting_row(box, "Verzögerung Mikro", "Weniger = du kommst schneller an, aber kurze Wörter "
+                             "können durchrutschen.", last=True)
+        self.mini_slider(r, self.lc_mic_delay, lambda v: (self._sync_lc(), self._save()), maxv=4, unit=" s", minv=1).pack()
         box = self.section(col, "Piepton")
         r = self.setting_row(box, "Höhe", "Tiefer oder höher piepen.")
         self.mini_slider(r, self.cen_freq, lambda v: None, maxv=2000, unit=" Hz", minv=300).pack()
@@ -2570,8 +2608,8 @@ class App(tk.Tk):
             self.meter.create_rectangle(0, 0, int(mw * p), 6, fill=GREEN if p < 0.7 else (ORANGE if p < 0.9 else RED), width=0)
             if self.page == "sounds":
                 self._refresh_tiles()
-            if self.page == "app":
-                for w, ring in (("app", self.engine.app_ring), ("dc", self.engine.dc_ring)):
+            if self.page in ("app", "settings", "mic"):
+                for w, ring in (("app", self.engine.app_ring), ("dc", self.engine.dc_ring), ("mic", self.engine.mic_lc)):
                     lb = getattr(self, "lc_lbl_" + w, None)
                     if lb is not None and lb.winfo_exists() and ring.enabled:
                         txt = "Live-Zensur: " + ring.status + (f" · {ring.count} Wörter überpiept" if ring.count else "")
@@ -2579,7 +2617,8 @@ class App(tk.Tk):
                             txt = "Live-Zensur startet – Ton kommt in ein paar Sekunden …"
                         lb.config(text=txt, fg=ORANGE if (ring.slow or "Fehler" in ring.status) else GREEN)
                     elif lb is not None and lb.winfo_exists():
-                        lb.config(text="Schimpfwörter werden live überpiept (Roblox hört alles ~5 s später, du nicht).",
+                        lb.config(text="" if w == "mic" else
+                                  "Schimpfwörter werden live überpiept (Roblox hört alles ~5 s später, du nicht).",
                                   fg=self.T["muted"])
             if self.engine.dc_on and self.page == "app" and hasattr(self, "dc_state") and self.dc_state.winfo_exists():
                 import time as _t

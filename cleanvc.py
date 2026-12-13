@@ -61,6 +61,7 @@ THEMES = {
 }
 RED, ORANGE, GREEN = "#ff5a5f", "#ffb020", "#2fd27a"
 FONT = "Segoe UI"
+DISCORD_APP_ID = ""       # Discord-App-ID fuer „Spielt CleanVC“ (in den Einstellungen aenderbar)
 FONT_H = "Segoe UI"       # Ueberschriften (wird beim Start auf "Segoe UI Variable Display" gesetzt, falls vorhanden)
 
 
@@ -655,6 +656,7 @@ class App(tk.Tk):
         self.after(1200, self._lc_apply)
         if extras is not None:
             threading.Thread(target=self._game_worker, daemon=True).start()
+            threading.Thread(target=self._presence_worker, daemon=True).start()
         if "--min" in sys.argv:
             self.after(300, self.iconify)
         if self.overlay_on.get():
@@ -687,6 +689,8 @@ class App(tk.Tk):
         self.game_detect, self.game_auto = V.BooleanVar(value=True), V.BooleanVar(value=True)
         self.game = None
         self.norm = V.BooleanVar(value=True)
+        self.dc_status = V.BooleanVar(value=False)
+        self.dc_appid = V.StringVar(value="")
         self.sleep_at = None          # Zeitpunkt (time.time()) fuer den Sleep-Timer
         self.sleep_after_song = False
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
@@ -797,6 +801,8 @@ class App(tk.Tk):
         self.game_detect.set(c.get("game_detect", True))
         self.game_auto.set(c.get("game_auto", True))
         self.norm.set(c.get("normalize", True))
+        self.dc_status.set(c.get("dc_status", False))
+        self.dc_appid.set(c.get("dc_appid", DISCORD_APP_ID))
         core.Player.normalize = self.norm.get()
         self.stats = c.get("stats", {})
         self._apply_eq()
@@ -809,7 +815,7 @@ class App(tk.Tk):
         cfg = dict(ui3=True, ui4=True, mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
-                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
+                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -2114,6 +2120,42 @@ class App(tk.Tk):
                 self.hotq.put(("game", g))
             _t.sleep(5)
 
+    def _presence_worker(self):
+        import time as _t
+        ds = extras.DiscordStatus()
+        self._presence = ds
+        while True:
+            try:
+                if self.dc_status.get() and self.dc_appid.get().strip():
+                    snap = getattr(self, "_presence_snap", None)
+                    if snap:
+                        ds.update(self.dc_appid.get().strip(), *snap)
+                elif ds.rpc:
+                    ds.clear()
+            except Exception:
+                pass
+            _t.sleep(15)
+
+    def _presence_tick(self):
+        """Laeuft im Haupt-Thread: Text fuer den Discord-Status vorbereiten."""
+        import time as _t
+        if not self.dc_status.get():
+            return
+        if 0 <= self.current < len(self.playlist):
+            nm = os.path.splitext(os.path.basename(self.playlist[self.current]))[0]
+            nm = nm.replace(" (zensiert)", "")
+            for junk in (" (Official Music Video)", " (Official Video)", " (Official Audio)", " [Official Video]",
+                         " (Lyrics)", " (Official Lyric Video)"):
+                nm = nm.replace(junk, "")
+            details = ("🎵 " if self.player.playing else "⏸ ") + nm
+            start = _t.time() - self.player.song_time() if self.player.playing else None
+            if start is not None:
+                start = round(start / 5) * 5          # nicht bei jeder Kleinigkeit neu senden
+        else:
+            details, start = "🎵 Musik mit CleanVC", None
+        state = self._game_text() if self.game else "sauber & jugendfrei 🧼"
+        self._presence_snap = (details, state, start, bool(self.player.playing))
+
     def _game_text(self):
         g = self.game
         if not g:
@@ -2251,6 +2293,19 @@ class App(tk.Tk):
         r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
                              last=True)
         self.switch(r, self.autostart, self.autostart_changed).pack()
+        box = self.section(col, "💬 Discord-Status")
+        r = self.setting_row(box, "„Spielt CleanVC“ in Discord zeigen", "Deine Freunde sehen in Discord, welcher Song gerade "
+                             "läuft und welches Spiel du spielst. Discord muss auf dem PC offen sein.")
+        self.switch(r, self.dc_status, self._dc_status_changed).pack()
+        r = self.setting_row(box, "Discord-App-ID", "Einmal auf discord.com/developers eine App „CleanVC“ anlegen und "
+                             "die Application ID hier einfügen.", last=True)
+        ent = tk.Entry(r, textvariable=self.dc_appid, width=22, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                       relief="flat", font=(FONT, 10))
+        ent.pack(side="left", ipady=5, padx=(0, 6))
+        ent.bind("<FocusOut>", lambda e: self._save())
+        self.btn(r, "Speichern", lambda: (self._save(), self._dc_status_changed()), small=True).pack(side="left")
+        self.dc_status_lbl = self.lbl(box, "", 8, muted=True, bg=T["panel"])
+        self.dc_status_lbl.pack(anchor="w", padx=18, pady=(0, 10))
         box = self.section(col, "⌨ Tastenkürzel")
         km = self.keymap()
         for i, (act, label, _) in enumerate(self.KEY_ACTIONS):
@@ -3118,6 +3173,31 @@ class App(tk.Tk):
                              "bleibt im Vordergrund).", last=True)
         self.btn(r, "Öffnen", self.karaoke_window, accent=True, small=True).pack()
         self._stats_section(col)
+
+    def _dc_status_changed(self):
+        self._save()
+        if self.dc_status.get() and not self.dc_appid.get().strip():
+            messagebox.showinfo(APP, "Für den Discord-Status brauchst du einmal eine App-ID:\n\n"
+                                     "1. discord.com/developers/applications öffnen\n"
+                                     "2. „New Application“ → Name: CleanVC\n"
+                                     "3. Die „Application ID“ kopieren und hier einfügen.")
+        self._presence_tick()
+        self.after(3000, self._dc_status_info)
+
+    def _dc_status_info(self):
+        lb = getattr(self, "dc_status_lbl", None)
+        if lb is None or not lb.winfo_exists():
+            return
+        ds = getattr(self, "_presence", None)
+        if not self.dc_status.get():
+            lb.config(text="")
+        elif ds and ds.rpc:
+            lb.config(text="✅ Verbunden – schau in dein Discord-Profil", fg=GREEN)
+        elif ds and ds.error:
+            lb.config(text="⚠ " + ds.error + " (ist Discord offen? App-ID richtig?)", fg=ORANGE)
+        else:
+            lb.config(text="Verbinde … (dauert bis zu 15 Sekunden)", fg=self.T["muted"])
+            self.after(4000, self._dc_status_info)
 
     def _norm_changed(self):
         core.Player.normalize = self.norm.get()
@@ -4064,6 +4144,8 @@ class App(tk.Tk):
         self._overlay_tick()
         self._sleep_tick()
         self._stats_tick()
+        if getattr(self, "_tick", 0) % 20 == 0:
+            self._presence_tick()
         self._tick = getattr(self, "_tick", 0) + 1
         if getattr(self, "_remote_cache", None) is not None and self.remote.httpd and (self._tick % 8 == 0 or not self._remote_cache["v"]):
             try:

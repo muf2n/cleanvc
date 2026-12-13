@@ -11,3 +11,4 @@ yt-dlp[default]
 imageio-ffmpeg
 faster-whisper
 qrcode
+pypresence

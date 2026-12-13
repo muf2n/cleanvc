@@ -376,3 +376,65 @@ def detect_game():
         if pid:
             detail = _roblox_game_name(pid) or f"Place {pid}"
     return dict(game=game, detail=detail, exe=exe)
+
+
+# ───────────────────────── Discord-Status (Rich Presence) ─────────────────────────
+class DiscordStatus:
+    """Zeigt in Discord „Spielt CleanVC“ mit aktuellem Song. Braucht eine Discord-App-ID."""
+
+    def __init__(self):
+        self.rpc = None
+        self.app_id = None
+        self.error = ""
+        self._last = None
+
+    def _connect(self, app_id):
+        try:
+            from pypresence import Presence
+        except ImportError:
+            import subprocess
+            subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "pypresence"],
+                           creationflags=0x08000000 if os.name == "nt" else 0, capture_output=True)
+            import importlib
+            importlib.invalidate_caches()
+            from pypresence import Presence
+        self.rpc = Presence(str(app_id))
+        self.rpc.connect()
+        self.app_id = app_id
+
+    def update(self, app_id, details, state, start=None, playing=True):
+        """Wird ca. alle 15 s aus einem Hintergrund-Thread aufgerufen."""
+        try:
+            if not app_id:
+                return self.clear()
+            if self.rpc is None or self.app_id != app_id:
+                self.clear()
+                self._connect(app_id)
+            key = (details, state, start, playing)
+            if key == self._last:
+                return True
+            kw = dict(details=(details or "CleanVC")[:120], state=(state or "")[:120],
+                      large_image="logo", large_text="CleanVC – saubere Musik für Roblox & Discord",
+                      buttons=[{"label": "CleanVC holen", "url": "https://github.com/muf2n/cleanvc"}])
+            if start and playing:
+                kw["start"] = int(start)
+            self.rpc.update(**kw)
+            self._last = key
+            self.error = ""
+            return True
+        except Exception as e:
+            self.error = str(e)[:120]
+            self.rpc = None
+            self._last = None
+            return False
+
+    def clear(self):
+        try:
+            if self.rpc:
+                self.rpc.clear()
+                self.rpc.close()
+        except Exception:
+            pass
+        self.rpc = None
+        self._last = None
+        return True

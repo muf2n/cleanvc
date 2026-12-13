@@ -1,10 +1,10 @@
 {
- "version": "3.3.1",
- "notes": "Overlay bearbeiten/verschieben jetzt mit F6 (ohne Strg).",
+ "version": "3.4.0",
+ "notes": "Neu: Discord-Status – in Discord steht „Spielt CleanVC“ mit aktuellem Song und Spiel.",
  "files": {
-  "core.py": "7c7879ac6d496d791bfd4bbda0b156201de9d00f84ade3bc39c5702be5af66de",
-  "cleanvc.py": "7e1a7df463464226039e95f68d2ce431d54481267debf0dad866e180a41de8b2",
-  "extras.py": "0f2d82c1d3dd912ed78bc954da0e4b638a2dd685ab95726049e9c3727690913a",
-  "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
+  "core.py": "8e6673a3ae98b7e8df645b2b0ad03536cc3dbdc6cb65159f67ab159a1f053d60",
+  "cleanvc.py": "045bcc13998ce6b58fb3415f3bc4f3d070f7cb975a0a84f83a87c6a9101c43e7",
+  "extras.py": "b4bcb99771057bf5ce52f46237c4f5019a383f8af5a813f3a1bbc2d18b9be386",
+  "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
  }
 }

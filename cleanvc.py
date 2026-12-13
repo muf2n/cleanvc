@@ -1578,6 +1578,8 @@ class App(tk.Tk):
             return "🧼 zensiert", GREEN
         if path in getattr(self, "censoring", ()):
             return "🧼 wird zensiert …", ORANGE
+        if c.get("manual") and f is False and "Roblox" in c.get("why", ""):
+            return "🛡 Roblox-sicher (von dir)", GREEN
         if f is True and c.get("swear") is False and not c.get("manual"):
             return "🛡 nicht Roblox-sicher", ORANGE
         if f is True:
@@ -1798,6 +1800,12 @@ class App(tk.Tk):
         m.add_command(label="  🧼  Jetzt zensieren", command=self.censor_selected)
         m.add_command(label="  ✓   Als jugendfrei markieren" if expl else "  ⚠   Als nicht jugendfrei markieren",
                       command=self.toggle_flag)
+        if not self._song_class(p, "roblox"):
+            ck = self.checks.get(p) or {}
+            why = (" (" + ", ".join(ck.get("rbx", [])[:3]) + ")") if ck.get("rbx") else ""
+            m.add_command(label="  🛡   Als Roblox-sicher markieren" + why, command=lambda: self.mark_roblox_safe(p))
+            if ck.get("swear") is False:
+                m.add_command(label="  🧼  Roblox-Wörter rauspiepen", command=self.censor_selected)
         m.add_command(label="  🔄  Jugendschutz neu prüfen", command=self.recheck_sel)
         m.add_separator()
         m.add_command(label="  📂  Im Ordner anzeigen", command=lambda: self.show_in_folder(p))
@@ -4142,6 +4150,14 @@ class App(tk.Tk):
                                   why="von dir als nicht jugendfrei markiert" if not now else "von dir als jugendfrei markiert")
             self._save_checks()
             self._render_songs()
+
+    def mark_roblox_safe(self, p):
+        old = self.checks.get(p) or {}
+        self.checks[p] = dict(flag=False, manual=True, swear=False, rbx=[],
+                              why="von dir als Roblox-sicher markiert" + (f" (vorher: {old.get('why')})" if old.get("why") else ""))
+        self._save_checks()
+        self._render_songs()
+        self.status_txt.set("🛡 Als Roblox-sicher markiert: " + os.path.splitext(os.path.basename(p))[0])
 
     def recheck_sel(self):
         if 0 <= self.sel < len(self.playlist):

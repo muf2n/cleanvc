@@ -1,9 +1,9 @@
 {
- "version": "3.3.0",
- "notes": "Playlisten teilen: als Code (für Discord) oder als Datei exportieren und importieren – fehlende Songs werden automatisch geladen.",
+ "version": "3.3.1",
+ "notes": "Overlay bearbeiten/verschieben jetzt mit F6 (ohne Strg).",
  "files": {
-  "core.py": "8a89ffce1c4d22ec49ee298a2e3cf6e79a98cb5d2ee4da67140d40b46617c780",
-  "cleanvc.py": "ef4352cea2589b56000268b368c3d135672c2d66111d1412b8986d4d059424ef",
+  "core.py": "7c7879ac6d496d791bfd4bbda0b156201de9d00f84ade3bc39c5702be5af66de",
+  "cleanvc.py": "7e1a7df463464226039e95f68d2ce431d54481267debf0dad866e180a41de8b2",
   "extras.py": "0f2d82c1d3dd912ed78bc954da0e4b638a2dd685ab95726049e9c3727690913a",
   "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
  }

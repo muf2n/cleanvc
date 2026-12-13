@@ -490,7 +490,8 @@ class OverlayManager:
                             cursor="hand2")
             done.pack(side="left", padx=(12, 0))
             done.bind("<Button-1>", lambda e: self.set_edit(False))
-            tk.Label(fr, text="Strg+Shift+O", bg="#161616", fg="#8d93b5", font=(FONT, 8)).pack(side="left", padx=(10, 0))
+            tk.Label(fr, text=(app.keymap().get("ov_edit") or "").upper() + " = fertig", bg="#161616", fg="#8d93b5",
+                     font=(FONT, 8)).pack(side="left", padx=(10, 0))
             b.update_idletasks()
             b.geometry(f"+{(app.winfo_screenwidth() - b.winfo_reqwidth()) // 2}+18")
             self.bar = b
@@ -2236,10 +2237,10 @@ class App(tk.Tk):
         T = self.T
         box = self.section(col, "Beim Zocken")
         r = self.setting_row(box, "🎮 Overlay (wie bei Discord)", "Widgets über dem Spiel: Musik, Mikro, Soundboard, Songtext. "
-                             "Strg+Shift+O = Bearbeiten (verschieben, 📌 anpinnen, ausblenden). Angepinnte Widgets bleiben "
+                             "F6 = Bearbeiten (verschieben, 📌 anpinnen, ausblenden). Angepinnte Widgets bleiben "
                              "sichtbar und Klicks gehen durch. Roblox im Fenster- oder randlosen Modus.")
         self.switch(r, self.overlay_on, lambda: (self.overlay_on.set(not self.overlay_on.get()), self.toggle_overlay())).pack()
-        r = self.setting_row(box, "Overlay bearbeiten", "Öffnet den Bearbeiten-Modus (geht auch mit Strg+Shift+O im Spiel).")
+        r = self.setting_row(box, "Overlay bearbeiten", "Öffnet den Bearbeiten-Modus (geht auch mit F6 im Spiel). Dann Widgets einfach mit der Maus ziehen.")
         self.btn(r, "✏ Bearbeiten", self.overlay_edit, small=True).pack()
         r = self.setting_row(box, "🎮 Spiel erkennen", "CleanVC sieht, welches Spiel läuft – bei Roblox sogar welches "
                              "Roblox-Spiel (z. B. RIVALS). Wird links in der Seitenleiste, im Overlay und auf dem Handy gezeigt.")
@@ -2260,7 +2261,7 @@ class App(tk.Tk):
                      accent=bool(km.get(act)), small=True).pack(side="right")
         r = self.setting_row(box, "Push-to-Talk-Taste", "Einschalten unter Ton & Mikro.")
         self.btn(r, (self.ptt_key.get() or "keine").upper(), self.set_ptt_key, small=True).pack()
-        r = self.setting_row(box, "Alles zurücksetzen", "F7, F8, F9, F10 und Strg+Shift+O wie am Anfang.", last=True)
+        r = self.setting_row(box, "Alles zurücksetzen", "F6, F7, F8, F9 und F10 wie am Anfang.", last=True)
         self.btn(r, "Zurücksetzen", self.reset_keys, small=True).pack()
         box = self.section(col, "🎛 Stream Deck")
         r = self.setting_row(box, "Einfach: Hotkey-Taste", "In der Stream-Deck-App die Aktion „System → Hotkey“ auf eine "
@@ -3882,7 +3883,7 @@ class App(tk.Tk):
 
     # ═════════════════════════════ Hotkeys & Update-Schleife ═════════════════════════════
     KEY_ACTIONS = [("play", "Play / Pause", "f9"), ("next", "Nächster Song", "f10"), ("prev", "Vorheriger Song", "f7"),
-                   ("mic", "Mikro an/aus", "f8"), ("ov_edit", "Overlay bearbeiten", "ctrl+shift+o"),
+                   ("mic", "Mikro an/aus", "f8"), ("ov_edit", "Overlay bearbeiten / verschieben", "f6"),
                    ("stopsfx", "Alle Sounds stoppen", ""), ("show", "CleanVC nach vorne holen", "")]
 
     def keymap(self):

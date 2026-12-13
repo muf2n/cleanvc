@@ -719,6 +719,7 @@ class App(tk.Tk):
         self.wish_on, self.wish_token = V.BooleanVar(value=False), V.StringVar(value="")
         self.join_on, self.join_owner, self.join_sound = V.BooleanVar(value=False), V.StringVar(value=""), V.StringVar(value="")
         self.ov_viz = V.BooleanVar(value=True)
+        self.rbx_rules = V.BooleanVar(value=True)
         self.game = None
         self.norm = V.BooleanVar(value=True)
         self.dc_status = V.BooleanVar(value=False)
@@ -842,6 +843,8 @@ class App(tk.Tk):
         self.join_owner.set(c.get("join_owner", ""))
         self.join_sound.set(c.get("join_sound", ""))
         self.ov_viz.set(c.get("ov_viz", True))
+        self.rbx_rules.set(c.get("rbx_rules", True))
+        core.ROBLOX_RULES = self.rbx_rules.get()
         if (self.wish_on.get() or self.join_on.get()) and self.wish_token.get():
             self.after(3000, self._wish_changed)
         self.norm.set(c.get("normalize", True))
@@ -862,7 +865,7 @@ class App(tk.Tk):
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -2253,6 +2256,11 @@ class App(tk.Tk):
             self._build_ui()
             self.show(self.page)
 
+    def _rbx_changed(self):
+        core.ROBLOX_RULES = self.rbx_rules.get()
+        self._save()
+        self.status_txt.set("🛡 Roblox-Regeln " + ("an" if core.ROBLOX_RULES else "aus"))
+
     # ── Playlist pro Spiel ──
     def _refresh_game_playlist(self):
         if not getattr(self, "gp_combo", None) or not self.gp_combo.winfo_exists():
@@ -3433,6 +3441,11 @@ class App(tk.Tk):
         r = self.setting_row(box, "Automatisch zensieren", "Songs mit Schimpfwörtern werden sofort zensiert "
                              "(eine saubere Kopie erscheint unter dem Original).")
         self.switch(r, self.auto_censor, self._auto_changed).pack()
+        r = self.setting_row(box, "🛡 Roblox-Regeln einhalten", "Piept zusätzlich alles, wofür man im Roblox-Voice-Chat "
+                             "gesperrt werden kann: Beleidigungen, Drohungen, Sexuelles, Drogen, Dating-Anmache, "
+                             "persönliche Infos (Nummer, Adresse, Wohnort) und andere Apps (Snapchat, Discord …). "
+                             "Gilt für Songs, Spotify/Discord und dein Mikro.")
+        self.switch(r, self.rbx_rules, self._rbx_changed).pack()
         r = self.setting_row(box, "Ersetzen durch", "Was statt dem Schimpfwort zu hören ist.", last=True)
         self.seg(r, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack()
         box = self.section(col, "Live-Zensur (Spotify, Discord & dein Mikro)")

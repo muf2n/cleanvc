@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.6.0"
+VERSION = "3.6.1"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -244,6 +244,85 @@ def yt_to_mp3(url, progress):
 
 BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS) + r")", re.I)
 
+# ── Roblox-Regeln (Community Standards): zusaetzlich zu Schimpfwoertern ──
+# Einzelne Woerter
+RBX_WORDS = [
+    # Beleidigungen / Mobbing / Diskriminierung
+    r"hurensohn", r"wichser", r"idiot", r"vollidiot", r"dumme?r? sau", r"bastard", r"kanake", r"zigeuner", r"neger",
+    r"tranny", r"kike", r"chink", r"spic\b", r"loser\b", r"stupid\b", r"hässlich", r"dummkopf", r"trottel",
+    # Gewalt / Extremismus / Selbstverletzung
+    r"kys\b", r"suicide", r"selbstmord", r"umbringen", r"erschie(ß|ss)", r"abstechen", r"vergewaltig", r"rape\b",
+    r"nazi", r"hitler", r"terror", r"bombe?\b", r"amoklauf", r"massaker",
+    # Sexuelles
+    r"nackt", r"naked", r"nudes?\b", r"boobs", r"brüste", r"sexy", r"pedo", r"pädo", r"onlyfans", r"stripper",
+    r"geil\b", r"kondom", r"condom",
+    # Drogen
+    r"meth\b", r"heroin", r"drogen", r"drugs?\b", r"gras\b", r"joint\b", r"ecstasy", r"mdma", r"lsd\b", r"vape",
+    # Andere Plattformen (Chat aus Roblox raus verlegen)
+    r"snapchat", r"snap\b", r"discord", r"insta\b", r"instagram", r"whatsapp", r"telegram", r"skype",
+    # Persoenliche Infos
+    r"gmail", r"hotmail", r"gmx\b", r"yahoo", r"outlook", r"@",
+]
+# Mehrere Woerter zusammen (werden im ganzen Satz gesucht)
+RBX_PHRASES = [
+    r"kill (?:your ?self|urself|you)", r"go die", r"i(?:'| wi)ll kill", r"ich (?:bring|mach) dich (?:um|kalt)",
+    r"stirb", r"ich töte dich", r"shoot (?:you|up)",
+    r"(?:my|meine) (?:nummer|number|handynummer|phone number|adresse|address|email|e-mail|insta|snap)",
+    r"(?:ich wohne|i live) (?:in|at)", r"(?:ich heiße|my name is|mein name ist)", r"(?:ich bin aus|i'?m from)", r"(?:wo|where) (?:wohnst du|do you live)", r"(?:add|adde) (?:me|mich)",
+    r"(?:date|daten?) (?:me|mich)", r"e-?date", r"(?:be|sei) my (?:girlfriend|boyfriend|gf|bf)",
+    r"willst du mit mir (?:gehen|zusammen)", r"meine freundin werden", r"kiss me", r"küss mich",
+    r"wie alt bist du", r"how old are you", r"send (?:pics|pictures|bilder)", r"schick (?:mir )?(?:bilder|fotos)",
+    r"dot com", r"punkt (?:de|com|at)",
+]
+ROBLOX_RULES = True
+_RBX_RE = re.compile(r"\b(?:" + "|".join(RBX_WORDS) + r")", re.I)
+_RBX_PHRASE_RE = re.compile(r"(?:" + "|".join(RBX_PHRASES) + r")", re.I)
+_DIGITS = re.compile(r"\d")
+_RBX_INFO_RE = re.compile(r"wohne|live|nummer|number|adresse|address|mail|insta|snap|heiße|name is|ich bin aus|i'?m from", re.I)
+
+
+def is_bad_word(w):
+    w = (w or "").strip()
+    return bool(BAD_RE.search(w) or (ROBLOX_RULES and _RBX_RE.search(w)))
+
+
+def bad_word_indices(words):
+    """Welche Woerter (Index) ueberpiept werden muessen. Beachtet Schimpfwoerter und – wenn an –
+    die Roblox-Regeln (Saetze wie „kill yourself“, Telefonnummern, Adressen, andere Plattformen)."""
+    words = [(w or "").strip() for w in words]
+    out = {i for i, w in enumerate(words) if is_bad_word(w)}
+    if not ROBLOX_RULES or not words:
+        return out
+    # Saetze: Woerter mit Leerzeichen verbinden und Treffer auf die Woerter zurueckrechnen
+    pos, text = [], ""
+    for i, w in enumerate(words):
+        clean = re.sub(r"[^\w@'\-]", "", w.lower())
+        if text:
+            text += " "
+        pos.append((len(text), len(text) + len(clean)))
+        text += clean
+    for m in _RBX_PHRASE_RE.finditer(text):
+        last = -1
+        for i, (a, b) in enumerate(pos):
+            if a < m.end() and b > m.start():
+                out.add(i)
+                last = i
+        # bei persoenlichen Infos auch das, was danach kommt (Ort, Nummer, Name …)
+        if last >= 0 and _RBX_INFO_RE.search(m.group(0)):
+            out.update(range(last + 1, min(len(words), last + 4)))
+    # Telefonnummern & Co.: Ziffernfolgen ab 5 Ziffern (auch auf mehrere Woerter verteilt)
+    run, cnt = [], 0
+    for i, w in enumerate(words + [""]):
+        d = len(_DIGITS.findall(w))
+        if d and d >= len(re.sub(r"\W", "", w)) * 0.6:
+            run.append(i)
+            cnt += d
+        else:
+            if cnt >= 5:
+                out.update(run)
+            run, cnt = [], 0
+    return out
+
 
 def censor(w):
     return w[0] + "*" * (len(w) - 1) if len(w) > 1 else w
@@ -296,7 +375,8 @@ def check_song(path):
             break
     if lyrics is None:
         return dict(flag=None, why="Songtext nicht gefunden – bitte selbst prüfen")
-    hits = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics)})
+    hits = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics)} |
+                  ({m.group(0).lower() for m in _RBX_RE.finditer(lyrics)} if ROBLOX_RULES else set()))
     if hits:
         return dict(flag=True, why="im Songtext: " + ", ".join(censor(h) for h in hits[:6]))
     return dict(flag=False, why="Songtext geprüft – nichts gefunden")
@@ -540,8 +620,9 @@ class LiveCensor:
             self.took = took if not self.took else self.took * 0.7 + took * 0.3
             self.slow = self.took > max(0.3, self.delay - self.step_s - 0.8)
             new = []
-            for w in words:
-                if BAD_RE.search(w.word.strip()):
+            hit = bad_word_indices([w.word for w in words])
+            for k, w in enumerate(words):
+                if k in hit:
                     a = start_abs + int((w.start - self.pad_pre) * SR)
                     b = start_abs + int((w.end + self.pad_post) * SR)
                     new.append((a, b))
@@ -1850,10 +1931,13 @@ def find_bad_words(path, progress, lyrics_hint=""):
     synced = get_lyrics(path)["synced"]
     if synced and not lyrics_hint:
         lyrics_hint = "\n".join(t for _, t in synced)
-    hot = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics_hint or "")})
+    hot = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics_hint or "")} |
+                 ({m.group(0).lower() for m in _RBX_RE.finditer(lyrics_hint or "")} if ROBLOX_RULES else set()))
     hits = []
-    for w in transcribe_words(path, progress, hot):
-        if BAD_RE.search(w["w"]):
+    tw = list(transcribe_words(path, progress, hot))
+    hit = bad_word_indices([w["w"] for w in tw])
+    for k, w in enumerate(tw):
+        if k in hit:
             hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["w"]))
     # Absicherung: Woerter, die laut Songtext an einer Stelle gesungen werden, die Erkennung aber verpasst hat
     for k, (t0, line) in enumerate(synced):

@@ -1635,7 +1635,7 @@ class App(tk.Tk):
         E = self.engine
         for ring, prm in ((E.app_ring, ("base", 4.0, 0.6) if fast else ("small", 6.0, 1.5)),
                           (E.dc_ring, ("base", 4.0, 0.6) if fast else ("small", 6.0, 1.5)),
-                          (E.mic_lc, ("tiny", 2.5, 0.3) if fast else ("base", 3.0, 0.4))):
+                          (E.mic_lc, ("tiny", 2.5, 0.3))):     # Mikro immer schnellste Erkennung (sonst zu spaet)
             ring.model_name, ring.win_s, ring.step_s = prm
         for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
             ring.sound = snd
@@ -1652,7 +1652,7 @@ class App(tk.Tk):
     def _lc_speed_changed(self):
         fast = self.lc_speed.get() == "fast"
         self.lc_delay.set(3 if fast else 5)
-        self.lc_mic_delay.set(2 if fast else 2.5)
+        self.lc_mic_delay.set(2.5)
         self._sync_lc()
         for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
             if ring.enabled:               # mit dem anderen Modell neu starten

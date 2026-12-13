@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.8.2"
+VERSION = "2.8.3"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -363,6 +363,8 @@ class LiveCensor:
         self.status = "aus"
         self.count = 0
         self.late = 0                 # Woerter, die (teilweise) zu spaet erkannt wurden
+        self.took = 0.0               # wie lange die letzte Erkennung gedauert hat (s)
+        self._late_seen = set()
         self.slow = False
         self._thread = None
 
@@ -440,6 +442,9 @@ class LiveCensor:
             if on and not self.enabled:
                 self.filling = True
                 self.rabs = self.wabs
+                self.count = self.late = 0
+                self.took = 0.0
+                self._late_seen = set()
             if not on:
                 self.cuts = []
                 self.rabs = self.wabs
@@ -484,7 +489,8 @@ class LiveCensor:
                 self.status = f"Fehler: {e}"
                 continue
             took = _t.time() - t0
-            self.slow = took > max(0.5, self.delay - self.step_s - 0.5)
+            self.took = took if not self.took else self.took * 0.7 + took * 0.3
+            self.slow = self.took > max(0.3, self.delay - self.step_s - 0.8)
             new = []
             for w in words:
                 if BAD_RE.search(w.word.strip()):
@@ -494,10 +500,14 @@ class LiveCensor:
             if new:
                 with self.lock:
                     for a, b in new:
+                        key = a // (SR // 2)  # jedes Wort nur einmal als "zu spaet" zaehlen
                         if b <= self.rabs:
-                            self.late += 1
+                            if key not in self._late_seen:
+                                self._late_seen.add(key)
+                                self.late += 1
                             continue          # zu spaet erkannt (schon gespielt)
-                        if a < self.rabs:
+                        if a < self.rabs and key not in self._late_seen:
+                            self._late_seen.add(key)
                             self.late += 1    # Anfang schon gespielt -> nur Rest wird ueberpiept
                         dup = any(a < c1 and b > c0 for c0, c1 in self.cuts)
                         self.cuts = [(min(a, c0), max(b, c1)) if (a < c1 and b > c0) else (c0, c1)
@@ -505,10 +515,13 @@ class LiveCensor:
                         if not dup:
                             self.cuts.append((a, b))
                             self.count += 1
-            if self.late:
-                self.status = f"aktiv – {self.late}× zu spät erkannt → Verzögerung etwas erhöhen"
+            spd = f" · Erkennung {self.took:.1f} s"
+            if self.slow:
+                self.status = f"aktiv – PC zu langsam{spd} → Verzögerung auf {self.took + self.step_s + 0.8:.1f} s stellen"
+            elif self.late:
+                self.status = f"aktiv{spd} – {self.late}× zu spät erkannt"
             else:
-                self.status = ("aktiv – PC zu langsam, manche Wörter rutschen durch" if self.slow else "aktiv")
+                self.status = "aktiv" + spd
 
 
 class PitchShifter:
@@ -958,7 +971,7 @@ class Engine:
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
-        self.mic_lc = LiveCensor(seconds=20, model="base", win=3.0, step=0.4, gate=0.01, pad=(0.35, 0.35))  # eigenes Mikro
+        self.mic_lc = LiveCensor(seconds=20, model="tiny", win=2.5, step=0.3, gate=0.01, pad=(0.35, 0.35))  # eigenes Mikro
         self.mic_lc.delay = 2.0
         self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0

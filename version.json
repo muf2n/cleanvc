@@ -1,8 +1,8 @@
 {
- "version": "2.8.4",
- "notes": "Live-Zensur viel schneller (keine Wiederholungs-Versuche mehr, Sprach-Erkennung nur wenn geredet wird).",
+ "version": "2.8.5",
+ "notes": "Live-Zensur: Piepton/Stille nur noch so lang wie das Wort (vorher teils 2 s).",
  "files": {
-  "core.py": "bbe480b036b90e4d650638441a2cab5797eb69723141215e1cccd971d4ac6b52",
+  "core.py": "8a21005403913722f6b1cc341eee6b7b9c9a2a724b0621e79faf99618765a7cb",
   "cleanvc.py": "5f3e57d59ac61ddcd1c2d9f667ba0cff80d62a8ce5419cf6a4bb3a2d61d2e004",
   "requirements.txt": "68c3f393a848ee51e48b38f35a179a5d1fa53b2a5163d43546161da4cf677815"
  }

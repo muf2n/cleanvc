@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.8.4"
+VERSION = "2.8.5"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -521,8 +521,12 @@ class LiveCensor:
                             self._late_seen.add(key)
                             self.late += 1    # Anfang schon gespielt -> nur Rest wird ueberpiept
                         dup = any(a < c1 and b > c0 for c0, c1 in self.cuts)
-                        self.cuts = [(min(a, c0), max(b, c1)) if (a < c1 and b > c0) else (c0, c1)
-                                     for c0, c1 in self.cuts]
+                        if dup:
+                            # gleiches Wort nochmal erkannt -> Bereich NICHT immer weiter vergroessern
+                            # (sonst wird aus einem kurzen Piep ein 2-Sekunden-Piep)
+                            maxlen = int(1.2 * SR)
+                            self.cuts = [(max(min(a, c0), c1 - maxlen), min(max(b, c1), c0 + maxlen))
+                                         if (a < c1 and b > c0) else (c0, c1) for c0, c1 in self.cuts]
                         if not dup:
                             self.cuts.append((a, b))
                             self.count += 1

@@ -730,6 +730,7 @@ class App(tk.Tk):
         self.sleep_after_song = False
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
+        self.mic_on.trace_add("write", lambda *a: getattr(self, "_mic_loaded", False) and self._save_later())
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
         self.shuffle, self.loop = V.BooleanVar(value=False), V.BooleanVar(value=True)
         self.fx_var = V.StringVar(value="Normal")
@@ -870,7 +871,7 @@ class App(tk.Tk):
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mic_on_global=self.mic_on.get(), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -3387,7 +3388,7 @@ class App(tk.Tk):
     # --- Tab: Ton & Mikro ---
     def _set_sound(self, col):
         box = self.section(col, "Mikro")
-        r = self.setting_row(box, "Mikro an  (F8)", "Ist bei jedem Start an. Mit F8 kurz stumm schalten.")
+        r = self.setting_row(box, "Mikro an  (F8)", "Bleibt so, wie du es zuletzt eingestellt hast – auch nach einem Neustart. F8 = an/aus.")
         self.switch(r, self.mic_on, lambda: setattr(self.engine, "mic_on", self.mic_on.get())).pack()
         r = self.setting_row(box, "Mikro-Lautstärke", "Mehr Feineinstellungen (Bass, Rauschen …) unter „Mikrofon“ links.")
         self.mini_slider(r, self.vol_mic, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5), maxv=200).pack()
@@ -3620,7 +3621,13 @@ class App(tk.Tk):
     def _apply_profile(self, name):
         pr = dict(self.PROFILE_DEFAULTS[name])
         pr.update(self.profiles.get(name, {}))
-        pr["mic_vol"], pr["mic_on"] = 100, True     # Mikro immer an und auf 100 %
+        pr["mic_vol"] = 100     # Mikro immer auf 100 %
+        # Mikro an/aus: wird gespeichert und bleibt so, wie du es zuletzt eingestellt hast
+        if not getattr(self, "_mic_loaded", False):
+            pr["mic_on"] = bool(self.cfg.get("mic_on_global", True))
+            self._mic_loaded = True
+        else:
+            pr["mic_on"] = self.mic_on.get()
         self.vol_music.set(pr["music"])
         self.player.volume = pr["music"] / 100
         self.music_vol_lbl.config(text=f"{int(pr['music'])}%")

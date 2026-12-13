@@ -1,9 +1,9 @@
 {
- "version": "3.7.2",
- "notes": "Fix: Roblox-Wörter werden jetzt auch über den Songtext gefunden (z. B. bei Songs in anderen Sprachen wie Gangnam Style).",
+ "version": "3.7.3",
+ "notes": "Mikro an/aus wird jetzt gespeichert und bleibt auch nach einem Neustart so.",
  "files": {
-  "core.py": "3a1c388dff5d1d33bd9decde0711ea1741ec9d1a6f9b7f0bbc5c077450dbb42e",
-  "cleanvc.py": "7561bd7167289759c807d25482932df6bcde71d2ca7e131b54c8a4c15a8b74c0",
+  "core.py": "d599cbefe7014fcafa6b3d8a2126be9f153414c7189bb27fc6d69174890f327a",
+  "cleanvc.py": "92df49c37e55c474c5a3c66ad86f8c3d2722368a33b43435eb1b16c4b9ad5e98",
   "extras.py": "ab583e0582841c4794857c9a4703a4fe5f175b48e80cdfe071382f482d704a45",
   "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }

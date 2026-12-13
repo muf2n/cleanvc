@@ -1,9 +1,9 @@
 {
- "version": "3.4.2",
- "notes": "„Ich höre“-Regler funktioniert jetzt unabhängig von der Musik-Lautstärke (bis 200 %).",
+ "version": "3.4.3",
+ "notes": "Stabiler: Spiel-Erkennung und Discord-Status laufen sicherer im Hintergrund.",
  "files": {
-  "core.py": "eda6c312e385b509515e44f40e676d509e540cd04ca229edf12aaccc76c20be8",
-  "cleanvc.py": "5d3ee11853b87abe0e4b22773a5cf30f9c125b8f6f642aab17d43cd9d842ff0d",
+  "core.py": "4e7b90e57ff35a64d59307f356e54a28237cc90fa9bc0445a30dc6f988cba799",
+  "cleanvc.py": "c91190b434c41967c2a9cc1d926666aae053e696287103f4facb26d0ed26555d",
   "extras.py": "b4bcb99771057bf5ce52f46237c4f5019a383f8af5a813f3a1bbc2d18b9be386",
   "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
  }

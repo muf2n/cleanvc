@@ -2109,7 +2109,7 @@ class App(tk.Tk):
         last = "x"
         while True:
             g = None
-            if self.game_detect.get():
+            if getattr(self, "_f_game", True):
                 try:
                     g = extras.detect_game()
                 except Exception:
@@ -2126,10 +2126,11 @@ class App(tk.Tk):
         self._presence = ds
         while True:
             try:
-                if self.dc_status.get() and self.dc_appid.get().strip():
+                appid = getattr(self, "_f_appid", "")
+                if getattr(self, "_f_dc", False) and appid:
                     snap = getattr(self, "_presence_snap", None)
                     if snap:
-                        ds.update(self.dc_appid.get().strip(), *snap)
+                        ds.update(appid, *snap)
                 elif ds.rpc:
                     ds.clear()
             except Exception:
@@ -4144,6 +4145,9 @@ class App(tk.Tk):
         self._overlay_tick()
         self._sleep_tick()
         self._stats_tick()
+        self._f_game = self.game_detect.get()            # fuer Hintergrund-Threads (Tk-Variablen nur im Haupt-Thread lesen)
+        self._f_dc = self.dc_status.get()
+        self._f_appid = self.dc_appid.get().strip()
         if getattr(self, "_tick", 0) % 20 == 0:
             self._presence_tick()
         self._tick = getattr(self, "_tick", 0) + 1

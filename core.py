@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.8.3"
+VERSION = "2.8.4"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -346,8 +346,8 @@ class LiveCensor:
     HOT = ("fuck", "fucking", "shit", "bitch", "nigga", "motherfucker", "dick", "pussy", "ass",
            "Scheiße", "Fotze", "Hurensohn", "Wichser", "Schlampe", "Fick")
 
-    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2)):
-        self.model_name, self.win_s, self.step_s, self.gate = model, win, step, gate
+    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2), vad=False):
+        self.model_name, self.win_s, self.step_s, self.gate, self.vad = model, win, step, gate, vad
         self.pad_pre, self.pad_post = pad      # Sicherheitsabstand um das Wort (Zeitstempel sind nicht exakt)
         self.size = SR * seconds
         self.buf = np.zeros((self.size, 2), np.float32)
@@ -482,9 +482,20 @@ class LiveCensor:
             m16 = signal.resample_poly(mono, 16000 // g, SR // g).astype(np.float32)
             t0 = _t.time()
             try:
-                segs, _ = model.transcribe(m16, word_timestamps=True, vad_filter=False, beam_size=1,
-                                           condition_on_previous_text=False, hotwords=" ".join(self.HOT))
-                words = [w for sg in segs for w in (sg.words or [])]
+                # schnell: keine Wiederholungs-Versuche (temperature fallback), kurze Ausgabe, kein Rauschen auswerten
+                kw = dict(word_timestamps=True, beam_size=1, best_of=1, temperature=0.0,
+                          condition_on_previous_text=False, compression_ratio_threshold=None,
+                          log_prob_threshold=None, no_speech_threshold=None, max_new_tokens=60,
+                          hotwords=" ".join(self.HOT), vad_filter=self.vad,
+                          vad_parameters=dict(min_silence_duration_ms=150, speech_pad_ms=150))
+                try:
+                    segs, _ = model.transcribe(m16, **kw)
+                    words = [w for sg in segs for w in (sg.words or [])]
+                except TypeError:          # aeltere faster-whisper-Version
+                    for k in ("max_new_tokens", "hotwords", "vad_parameters"):
+                        kw.pop(k, None)
+                    segs, _ = model.transcribe(m16, **kw)
+                    words = [w for sg in segs for w in (sg.words or [])]
             except Exception as e:
                 self.status = f"Fehler: {e}"
                 continue
@@ -971,7 +982,7 @@ class Engine:
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
-        self.mic_lc = LiveCensor(seconds=20, model="tiny", win=2.5, step=0.3, gate=0.01, pad=(0.35, 0.35))  # eigenes Mikro
+        self.mic_lc = LiveCensor(seconds=20, model="tiny", win=2.5, step=0.3, gate=0.01, pad=(0.35, 0.35), vad=True)  # eigenes Mikro
         self.mic_lc.delay = 2.0
         self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0
@@ -1369,7 +1380,10 @@ def _whisper_model_inner(progress, name="small"):
         importlib.invalidate_caches()
         from faster_whisper import WhisperModel
     progress("⚙ Lade Sprachmodell (einmalig ca. 500 MB) …" if name == "small" else "⚙ Lade schnelles Sprachmodell (einmalig ca. 150 MB) …")
-    _WHISPER[key] = WhisperModel(name, device="cpu", compute_type="int8")
+    try:
+        _WHISPER[key] = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=4, num_workers=1)
+    except TypeError:
+        _WHISPER[key] = WhisperModel(name, device="cpu", compute_type="int8")
     return _WHISPER[key]
 
 

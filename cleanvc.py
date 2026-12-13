@@ -852,6 +852,11 @@ class App(tk.Tk):
         core.YT_CLEAN = self.yt_clean.get()
         core.ROBLOX_RULES = self.rbx_rules.get()
         self.after(2500, self._sync_censored_playlists)
+        if not c.get("lyr_fix1"):
+            # einmalig: Songs ohne gefundenen Songtext mit der verbesserten Suche nochmal pruefen
+            self.cfg["lyr_fix1"] = True
+            self.after(4000, lambda: [self._queue_check(p, force=True) for p, ck in list(self.checks.items())
+                                      if p in self.playlist and ck.get("flag") is None and not ck.get("manual")])
         if (self.wish_on.get() or self.join_on.get()) and self.wish_token.get():
             self.after(3000, self._wish_changed)
         self.norm.set(c.get("normalize", True))
@@ -872,7 +877,7 @@ class App(tk.Tk):
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mic_on_global=self.mic_on.get(), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),

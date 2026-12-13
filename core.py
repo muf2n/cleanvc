@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.8.1"
+VERSION = "3.8.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -361,11 +361,21 @@ def censor(w):
     return w[0] + "*" * (len(w) - 1) if len(w) > 1 else w
 
 
+_TITLE_JUNK = r"clean|explicit|radio|edit|version|lyrics?|audio|video|official|visuali[sz]er|remaster(?:ed)?|hd|hq|4k|mv"
+
+
 def _clean_title(name):
     name = re.sub(r"\((?:feat|ft|from|official|lyric|audio|video|prod)[^)]*\)", "", name, flags=re.I)
     name = re.sub(r"\[[^\]]*\]", "", name)
-    name = re.sub(r"\((?:explicit|clean)\)", "", name, flags=re.I)
-    return re.sub(r"\s+", " ", name).strip(" -_")
+    # Klammern mit Zusaetzen wie (Clean Lyrics), (RADIO EDIT), (Clean - Lyrics), (Radio version)
+    name = re.sub(r"\((?:[^)]*\b(?:" + _TITLE_JUNK + r")\b[^)]*)\)", "", name, flags=re.I)
+    # Zusaetze ohne Klammern: "Maps Audio Clean Version", "... Lyrics - Maroon 5"
+    name = re.sub(r"\b(?:clean version|radio edit|radio version|official (?:music )?video|lyric video|lyrics|audio|clean)\b",
+                  "", name, flags=re.I)
+    # "ft. Ludacris" ohne Klammern
+    name = re.sub(r"\s(?:ft|feat)\.?\s[^-(]+", " ", name, flags=re.I)
+    name = re.sub(r"\s+-\s*-\s+", " - ", name)
+    return re.sub(r"\s+", " ", name).strip(" -_|")
 
 
 def check_song(path):
@@ -438,6 +448,19 @@ def _fetch_lyrics(q, dur):
         d = abs((item.get("duration") or 0) - dur) if dur else 0
         if d <= 5 and (best is None or d < best[0]):
             best = (d, item)
+    if best is None and dur:
+        # Plan B: Clean-/Radio-/Video-Versionen sind oft etwas laenger oder kuerzer.
+        # Dann den naechstliegenden nehmen – aber nur, wenn Titel UND Kuenstler im Suchtext vorkommen.
+        ql = q.lower()
+        for item in data:
+            if not item.get("plainLyrics") or item.get("instrumental"):
+                continue
+            tn, an = (item.get("trackName") or "").lower(), (item.get("artistName") or "").lower()
+            if not tn or tn not in ql or not any(a.strip() and a.strip() in ql for a in re.split(r"[,&]| feat\.? | x ", an)):
+                continue
+            d = abs((item.get("duration") or 0) - dur)
+            if d <= 45 and (best is None or d < best[0]):
+                best = (d, item)
     if best is None:
         return None
     return "" if best[1].get("instrumental") else best[1]["plainLyrics"]

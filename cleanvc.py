@@ -851,6 +851,7 @@ class App(tk.Tk):
         self.yt_clean.set(c.get("yt_clean", True))
         core.YT_CLEAN = self.yt_clean.get()
         core.ROBLOX_RULES = self.rbx_rules.get()
+        self.after(2500, self._sync_censored_playlists)
         if (self.wish_on.get() or self.join_on.get()) and self.wish_token.get():
             self.after(3000, self._wish_changed)
         self.norm.set(c.get("normalize", True))
@@ -4215,6 +4216,21 @@ class App(tk.Tk):
             self._save_checks()
             self._render_songs()
 
+    def _sync_censored_playlists(self):
+        """Zensierte Kopien kommen in dieselben Playlisten wie das Original (direkt darunter)."""
+        changed = False
+        for out, ck in list(self.checks.items()):
+            src = ck.get("source")
+            if not ck.get("censored") or not src or out not in self.playlist:
+                continue
+            for name, lst in self.playlists.items():
+                if src in lst and out not in lst:
+                    lst.insert(lst.index(src) + 1, out)
+                    changed = True
+        if changed:
+            self._render_songs()
+            self._save()
+
     def mark_roblox_safe(self, p):
         old = self.checks.get(p) or {}
         self.checks[p] = dict(flag=False, manual=True, swear=False, rbx=[],
@@ -4719,6 +4735,7 @@ class App(tk.Tk):
                 pass
             pos = self.playlist.index(src) + 1 if src in self.playlist else None
             self._add([out], at=pos, to_view=False)
+            self._sync_censored_playlists()
             self.status_txt.set(f"🧼 Fertig: {n} Wörter ersetzt – die zensierte Version steht direkt unter dem Original")
         elif cmd == "censor_none":
             self.censoring.discard(arg)

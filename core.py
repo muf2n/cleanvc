@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.7.1"
+VERSION = "3.7.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -1982,7 +1982,10 @@ def find_bad_words(path, progress, lyrics_hint=""):
     for k, (t0, line) in enumerate(synced):
         t1 = synced[k + 1][0] if k + 1 < len(synced) else t0 + 4.0
         t1 = min(t1, t0 + 8.0)
-        for m in BAD_RE.finditer(line):
+        ms = list(BAD_RE.finditer(line))
+        if ROBLOX_RULES:
+            ms += list(_RBX_RE.finditer(line)) + list(_RBX_PHRASE_RE.finditer(line))
+        for m in ms:
             est = t0 + (m.start() / max(1, len(line))) * (t1 - t0)
             if any(a - 1.2 <= est <= b + 1.2 for a, b, _ in hits):
                 continue

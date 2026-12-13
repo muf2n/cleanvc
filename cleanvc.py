@@ -4662,8 +4662,11 @@ class App(tk.Tk):
                 if p == arg:
                     self._rerow(k)
             self.status_txt.set("🧼 Keine Schimpfwörter gefunden.")
-            messagebox.showinfo(APP, "Die Spracherkennung hat keine Wörter aus der Liste gefunden. Wenn der Song trotzdem "
-                                     "welche hat, kannst du ihn mit „Jugendfrei ändern“ selbst sperren.")
+            messagebox.showinfo(APP, "Es wurden keine Wörter zum Überpiepen gefunden – auch nicht im Songtext.\n\n"
+                                     "Bei Songs in anderen Sprachen (z. B. Koreanisch) erkennt die Spracherkennung "
+                                     "englische Wörter manchmal nicht. Dann kannst du im Menü ⋮ → „Songtext ansehen / "
+                                     "zensieren“ das Wort selbst anklicken und zensieren, oder den Song als "
+                                     "Roblox-sicher markieren.")
         elif cmd == "apps":
             vals = [f"{n} (PID {p})" for p, n in arg]
             self.app_combo.config(values=vals)

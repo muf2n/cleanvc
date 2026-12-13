@@ -1,9 +1,9 @@
 {
- "version": "3.7.1",
- "notes": "Neu: Songs selbst als Roblox-sicher markieren oder die Roblox-Wörter rauspiepen (⋮-Menü).",
+ "version": "3.7.2",
+ "notes": "Fix: Roblox-Wörter werden jetzt auch über den Songtext gefunden (z. B. bei Songs in anderen Sprachen wie Gangnam Style).",
  "files": {
-  "core.py": "f06089e51cd99d76332123a9b5a6153b72a31b9ae957dcde8ecaba98c6885de0",
-  "cleanvc.py": "34e16e1bb680e81b7c03d1c57551f92eaa931a3cb27650e81f34059aef757cb3",
+  "core.py": "3a1c388dff5d1d33bd9decde0711ea1741ec9d1a6f9b7f0bbc5c077450dbb42e",
+  "cleanvc.py": "7561bd7167289759c807d25482932df6bcde71d2ca7e131b54c8a4c15a8b74c0",
   "extras.py": "ab583e0582841c4794857c9a4703a4fe5f175b48e80cdfe071382f482d704a45",
   "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }

@@ -1190,7 +1190,7 @@ class App(tk.Tk):
             self.engine.mon_vol = float(v) / 100
             self._mon_text()
             self._save_later()
-        Slider(rc, self.vol_mon, 100, monv, T, length=150).pack(side="left", padx=6)
+        Slider(rc, self.vol_mon, 200, monv, T, length=150).pack(side="left", padx=6)
         self.mon_lbl.pack(side="left")
         self.mon_lbl.bind("<Button-1>", self._monitor_menu)
         self._mon_text()
@@ -3137,7 +3137,7 @@ class App(tk.Tk):
         self.mini_slider(r, self.vol_duck, lambda v: setattr(self.engine, "duck_level", v / 100)).pack()
         box = self.section(col, "Was ich selbst höre")
         r = self.setting_row(box, "Mithör-Lautstärke", "Wie laut DU die Musik auf deinen Kopfhörern hörst.")
-        self.mini_slider(r, self.vol_mon, lambda v: setattr(self.engine, "mon_vol", v / 100)).pack()
+        self.mini_slider(r, self.vol_mon, lambda v: setattr(self.engine, "mon_vol", v / 100), maxv=200).pack()
         r = self.setting_row(box, "Eigene Stimme mithören", "Du hörst dich selbst – praktisch zum Testen.", last=True)
         self.switch(r, self.mon_voice, lambda: setattr(self.engine, "mon_voice", self.mon_voice.get())).pack()
         box = self.section(col, "Klang")

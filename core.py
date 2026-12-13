@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.4.1"
+VERSION = "3.4.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -974,6 +974,7 @@ class Player:
                     a = np.repeat(a.mean(axis=1, keepdims=True), 2, axis=1)
                     a, self.zi2 = signal.lfilter(self.hb, self.ha, a, axis=0, zi=self.zi2)
                 self.alt_chunk = (a * self.volume).astype(np.float32)
+                self.alt_dry = a.astype(np.float32)
             if self.xf is not None:       # Crossfade: alter Song blendet aus, neuer ein
                 od, op, ol, tot, left = self.xf
                 k = min(n, left)
@@ -993,6 +994,7 @@ class Player:
                 mono = chunk.mean(axis=1, keepdims=True)
                 chunk = np.repeat(mono, 2, axis=1)
                 chunk, self.zi = signal.lfilter(self.hb, self.ha, chunk, axis=0, zi=self.zi)
+            self.last_dry = chunk.astype(np.float32)   # ohne Lautstaerke-Regler -> fuers Mithoeren
             return (chunk * self.volume).astype(np.float32)
 
     def song_time(self):
@@ -1166,8 +1168,13 @@ class Engine:
                 self.mic_lc.write(np.repeat(v[:, None], 2, axis=1))
                 v = self.mic_lc.read(frames, SR)[:, 0].copy()
                 talk = float(np.sqrt(np.mean(v ** 2))) / max(0.1, self.mic_gain)
+            self.player.last_dry = None
+            self.player.alt_dry = None
             m = self.player.render(frames)
             m_alt = self.player.alt_chunk if not self.hear_beep else None
+            # Mithoeren ist unabhaengig vom Musik-Regler (der ist nur fuer die anderen im Voice-Chat)
+            dry = self.player.alt_dry if (m_alt is not None and self.player.alt_dry is not None) else self.player.last_dry
+            mon_music = dry if dry is not None and len(dry) == frames else np.zeros((frames, 2), np.float32)
 
             # Ducking: Musik leiser, wenn du redest
             if self.duck and self.mic_on and talk > 0.012:
@@ -1206,11 +1213,8 @@ class Engine:
                 outdata[:] = mix
             # Kopfhoerer: App-Sound und Discord hoerst du schon direkt aus der App -> nicht doppelt abspielen
             voice = v[:, None] if self.mon_voice else 0
-            if m_alt is not None:  # Original statt Piepton
-                mon = m_alt + self.sfx_last + voice
-            else:
-                mon = (m - self.app_ring_last) + voice
-            self.mon_ring.write(mon * self.mon_vol + self.preview.render(frames))
+            mon = mon_music * 0.8 + self.sfx_last + voice
+            self.mon_ring.write(np.clip(mon * self.mon_vol, -1, 1) + self.preview.render(frames))
         except Exception:
             outdata.fill(0)
 

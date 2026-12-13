@@ -1,9 +1,9 @@
 {
- "version": "3.4.1",
- "notes": "Discord-Status ist jetzt eingerichtet und an: In Discord steht „Spielt CleanVC“ mit Song und Spiel.",
+ "version": "3.4.2",
+ "notes": "„Ich höre“-Regler funktioniert jetzt unabhängig von der Musik-Lautstärke (bis 200 %).",
  "files": {
-  "core.py": "8e4ef6aaea16a165c6d3ede2404fd11576513a8ae5808d064bdc07f1a82c0773",
-  "cleanvc.py": "3109496d32cd2299718e0485c3c4f57da52dd5f185a890eb081b06b5a5b71678",
+  "core.py": "eda6c312e385b509515e44f40e676d509e540cd04ca229edf12aaccc76c20be8",
+  "cleanvc.py": "5d3ee11853b87abe0e4b22773a5cf30f9c125b8f6f642aab17d43cd9d842ff0d",
   "extras.py": "b4bcb99771057bf5ce52f46237c4f5019a383f8af5a813f3a1bbc2d18b9be386",
   "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
  }

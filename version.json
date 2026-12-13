@@ -1,10 +1,10 @@
 {
- "version": "3.5.1",
- "notes": "Neu: Geräuschunterdrückung nur fürs Mikro (Musik bleibt unberührt). CleanVC kann nur noch einmal laufen – keine doppelte Stimme mehr.",
+ "version": "3.6.0",
+ "notes": "Neu: Musik-Effekte (✨ Slowed + Reverb, Nightcore, Bass-Boost, Karaoke), Songwünsche über Discord (!wunsch), Join-Sound, Playlist pro Spiel, Visualizer im Overlay.",
  "files": {
-  "core.py": "90d7e601135a167d19699f786f985d5f6c64eb79939583cd11677b6878af5182",
-  "cleanvc.py": "f6542df8cf9d30e9d14e488ed899267b2c778e7f96a4be99a69025ae6b791c17",
-  "extras.py": "3baeeafa24b3e303864bebad35782a463854a418991cf1512ff64171c116775c",
-  "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
+  "core.py": "cfce8dc5b982c4d1f8925b1cca4f468a07ba06254fe1e0d39581e4860c47531b",
+  "cleanvc.py": "5d12199963b9af88e41a537ae8d5fe57773187e25cf6bfc7a8541fc83be2b8d8",
+  "extras.py": "ab583e0582841c4794857c9a4703a4fe5f175b48e80cdfe071382f482d704a45",
+  "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }
 }

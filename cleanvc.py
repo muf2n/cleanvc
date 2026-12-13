@@ -410,6 +410,11 @@ class OverlayManager:
         w.s.pack(anchor="w")
         w.p = tk.Canvas(f, height=5, width=300, bg=self.BG, highlightthickness=0)
         w.p.pack(fill="x", pady=(8, 2))
+        w.vz = None
+        if app.ov_viz.get():
+            w.vz = tk.Canvas(f, height=22, width=300, bg=self.BG, highlightthickness=0)
+            w.vz.pack(fill="x", pady=(4, 0))
+            w.bars = np.zeros(28)
         if self.edit:
             ctl = tk.Frame(f, bg=self.BG)
             ctl.pack(pady=(4, 0))
@@ -510,6 +515,27 @@ class OverlayManager:
         self.set_edit(self.edit)
 
     # ---------- laufend aktualisieren ----------
+    def _viz(self, w, T):
+        """Balken-Visualizer: Frequenzbaender des aktuellen Musik-Stuecks."""
+        d = getattr(self.app.player, "last_dry", None)
+        nb = len(w.bars)
+        lv = np.zeros(nb)
+        if self.app.player.playing and d is not None and len(d) > 64:
+            x = d.mean(axis=1) if d.ndim == 2 else d
+            spec = np.abs(np.fft.rfft(x * np.hanning(len(x))))
+            edges = np.unique(np.geomspace(2, len(spec) - 1, nb + 1).astype(int))
+            lv = np.array([spec[a:b].mean() if b > a else 0 for a, b in zip(edges[:-1], edges[1:])])
+            lv = np.pad(lv, (0, max(0, nb - len(lv))))[:nb]
+            lv = np.clip(np.log10(1 + lv * 4) / 1.6, 0, 1)
+        w.bars = np.maximum(lv, w.bars * 0.72)
+        cv = w.vz
+        cv.delete("all")
+        ww, hh = max(40, cv.winfo_width()), 22
+        bw = ww / nb
+        for i, v in enumerate(w.bars):
+            h = max(2, v * hh)
+            cv.create_rectangle(i * bw + 1, hh - h, (i + 1) * bw - 2, hh, fill=T["acc"], outline="")
+
     def tick(self):
         app, T = self.app, self.app.T
         w = self.wins.get("music")
@@ -534,6 +560,8 @@ class OverlayManager:
             w.p.create_line(3, 3, ww - 3, 3, fill="#2a2d3a", width=4, capstyle="round")
             if n:
                 w.p.create_line(3, 3, 3 + (ww - 6) * min(1, pos / n), 3, fill=T["acc"], width=4, capstyle="round")
+            if getattr(w, "vz", None) is not None:
+                self._viz(w, T)
         w = self.wins.get("mic")
         if w is not None and w.winfo_exists():
             e = app.engine
@@ -688,6 +716,9 @@ class App(tk.Tk):
         self.remote_on = V.BooleanVar(value=False)
         self.spot_var = V.StringVar()
         self.game_detect, self.game_auto = V.BooleanVar(value=True), V.BooleanVar(value=True)
+        self.wish_on, self.wish_token = V.BooleanVar(value=False), V.StringVar(value="")
+        self.join_on, self.join_owner, self.join_sound = V.BooleanVar(value=False), V.StringVar(value=""), V.StringVar(value="")
+        self.ov_viz = V.BooleanVar(value=True)
         self.game = None
         self.norm = V.BooleanVar(value=True)
         self.dc_status = V.BooleanVar(value=False)
@@ -804,6 +835,15 @@ class App(tk.Tk):
         self.overlay_pos = c.get("overlay_pos", None)
         self.game_detect.set(c.get("game_detect", True))
         self.game_auto.set(c.get("game_auto", True))
+        self.player.fx.mode = c.get("music_fx", "normal") if c.get("music_fx") in core.MusicFX.MODES else "normal"
+        self.wish_on.set(bool(c.get("wish_on")))
+        self.wish_token.set(c.get("wish_token", ""))
+        self.join_on.set(bool(c.get("join_on")))
+        self.join_owner.set(c.get("join_owner", ""))
+        self.join_sound.set(c.get("join_sound", ""))
+        self.ov_viz.set(c.get("ov_viz", True))
+        if (self.wish_on.get() or self.join_on.get()) and self.wish_token.get():
+            self.after(3000, self._wish_changed)
         self.norm.set(c.get("normalize", True))
         self.dc_status.set(c.get("dc_status", True))
         self.dc_appid.set(c.get("dc_appid") or DISCORD_APP_ID)
@@ -820,6 +860,9 @@ class App(tk.Tk):
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
+                   music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
+                   wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -1150,15 +1193,21 @@ class App(tk.Tk):
         self.pb_cover.pack(side="left", pady=14)
         ex = tk.Frame(left, bg=T["side"])
         ex.pack(side="right", padx=(0, 6))
-        for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu), ("⏾", self._sleep_menu)]:
+        for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu), ("✨", self._fx_menu), ("⏾", self._sleep_menu)]:
             b = tk.Label(ex, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15, "bold"), padx=6, cursor="hand2")
             b.pack(side="left")
             b.bind("<Button-1>", lambda e, c=cb: c(e))
             b.bind("<Enter>", lambda e, w=b: w.config(fg=T["fg"]))
-            b.bind("<Leave>", lambda e, w=b: w.config(fg=T["acc"] if (w is getattr(self, "sleep_btn", None) and
-                                                                       (self.sleep_at or self.sleep_after_song)) else T["muted"]))
+            b.bind("<Leave>", lambda e, w=b: w.config(fg=T["acc"] if ((w is getattr(self, "sleep_btn", None) and
+                                                                        (self.sleep_at or self.sleep_after_song)) or
+                                                                       (w is getattr(self, "fx_btn", None) and
+                                                                        self.player.fx.mode != "normal")) else T["muted"]))
             if txt == "⏾":
                 self.sleep_btn = b
+            if txt == "✨":
+                self.fx_btn = b
+                if self.player.fx.mode != "normal":
+                    b.config(fg=T["acc"])
         tx = tk.Frame(left, bg=T["side"])
         tx.pack(side="left", fill="x", expand=True, padx=12)
         self.pb_title = self.lbl(tx, "Nichts ausgewählt", 10, bold=True, bg=T["side"])
@@ -1232,6 +1281,23 @@ class App(tk.Tk):
         self._update_playerbar_info()
 
     # ───────────── Sleep-Timer ─────────────
+    def _fx_menu(self, e):
+        m = self._menu()
+        m.add_command(label="  ✨  MUSIK-EFFEKT  (hören alle im VC)", state="disabled")
+        m.add_separator()
+        for k, name in core.MusicFX.MODES.items():
+            mark = "●" if self.player.fx.mode == k else "  "
+            m.add_command(label=f"  {mark}  {name}", command=lambda k=k: self.set_music_fx(k))
+        m.tk_popup(e.x_root, e.y_root)
+
+    def set_music_fx(self, k):
+        self.player.fx.mode = k
+        self.cfg["music_fx"] = k
+        if getattr(self, "fx_btn", None) and self.fx_btn.winfo_exists():
+            self.fx_btn.config(fg=self.T["acc"] if k != "normal" else self.T["muted"])
+        self.status_txt.set("✨ Effekt: " + core.MusicFX.MODES[k])
+        self._save()
+
     def _sleep_menu(self, e):
         import time as _t
         m = self._menu()
@@ -2175,6 +2241,10 @@ class App(tk.Tk):
             self.game_lbl.config(text=self._game_text(), fg=self.T["fg"] if g else self.T["muted"])
         if g and (not old or old.get("detail") != g.get("detail") or old.get("game") != g.get("game")):
             self.status_txt.set("Erkannt: " + self._game_text())
+            pl = self.cfg.get("game_playlists", {}).get(self._game_text())
+            if pl and not self.player.playing and self.play_playlist_by_name(pl):
+                self.status_txt.set(f"🎶 {self._game_text()} erkannt – spiele „{pl}“")
+        self._refresh_game_playlist()
         # Ziel automatisch auf Roblox stellen, sobald Roblox laeuft
         if g and g["game"] == "Roblox" and self.game_auto.get() and self.target.get() != "roblox":
             self.target.set("roblox")
@@ -2182,6 +2252,70 @@ class App(tk.Tk):
             self.status_txt.set("🎮 Roblox erkannt – Einstellungen für Roblox geladen")
             self._build_ui()
             self.show(self.page)
+
+    # ── Playlist pro Spiel ──
+    def _refresh_game_playlist(self):
+        if not getattr(self, "gp_combo", None) or not self.gp_combo.winfo_exists():
+            return
+        key = self._game_text() if self.game else ""
+        self.gp_lbl.config(text=(key[:28] + " →") if key else "kein Spiel erkannt")
+        self.gp_combo.config(values=["(keine)"] + list(self.playlists), state="readonly" if key else "disabled")
+        self.gp_var.set(self.cfg.get("game_playlists", {}).get(key, "(keine)") if key else "")
+
+    def _set_game_playlist(self):
+        key = self._game_text() if self.game else ""
+        if not key:
+            return
+        gp = self.cfg.setdefault("game_playlists", {})
+        v = self.gp_var.get()
+        if v == "(keine)":
+            gp.pop(key, None)
+        else:
+            gp[key] = v
+        self._save()
+
+    def play_playlist_by_name(self, name):
+        paths = self.playlists.get(name) or []
+        idx = [self.playlist.index(p) for p in paths if p in self.playlist]
+        if not idx:
+            return False
+        self.play_ctx = [self.playlist[k] for k in idx]
+        self.play_index(random.choice(idx) if self.shuffle.get() else idx[0])
+        return True
+
+    # ── Songwünsche / Join-Sound ──
+    def _wish_status(self):
+        b = getattr(self, "wishbot", None)
+        return "● " + (b.status if b else "aus")
+
+    def _wish_changed(self, restart=False):
+        self._save()
+        if extras is None or not hasattr(extras, "WishBot"):
+            return
+        if getattr(self, "wishbot", None) is None:
+            self.wishbot = extras.WishBot(lambda q, who, ch: self.hotq.put(("wish", (q, who, ch))),
+                                          lambda who: self.hotq.put(("join", who)),
+                                          lambda: self._now_title())
+        b = self.wishbot
+        b.owner = self.join_owner.get().strip() if self.join_on.get() else ""
+        want = (self.wish_on.get() or self.join_on.get()) and bool(self.wish_token.get().strip())
+        if b.running and (restart or not want):
+            b.stop()
+        if want and not b.running:
+            b.start(self.wish_token.get())
+
+    def _now_title(self):
+        if 0 <= self.current < len(self.playlist) and self.player.playing:
+            return os.path.splitext(os.path.basename(self.playlist[self.current]))[0]
+        return ""
+
+    def _play_join_sound(self, who):
+        name = self.join_sound.get()
+        for i, s in enumerate(self.sounds):
+            if s["name"] == name:
+                self.play_sound(i)
+                break
+        self.status_txt.set(f"🚪 {who} ist in den Call gekommen")
 
     def toggle_remote(self, quiet=False):
         if extras is None:
@@ -2290,15 +2424,53 @@ class App(tk.Tk):
         self.switch(r, self.overlay_on, lambda: (self.overlay_on.set(not self.overlay_on.get()), self.toggle_overlay())).pack()
         r = self.setting_row(box, "Overlay bearbeiten", "Öffnet den Bearbeiten-Modus (geht auch mit F6 im Spiel). Dann Widgets einfach mit der Maus ziehen.")
         self.btn(r, "✏ Bearbeiten", self.overlay_edit, small=True).pack()
+        r = self.setting_row(box, "📊 Visualizer im Overlay", "Kleine Balken im Musik-Widget, die zur Musik hüpfen.")
+        self.switch(r, self.ov_viz, lambda: (self._save(), getattr(self, 'ovm', None) and self.ovm.build())).pack()
         r = self.setting_row(box, "🎮 Spiel erkennen", "CleanVC sieht, welches Spiel läuft – bei Roblox sogar welches "
                              "Roblox-Spiel (z. B. RIVALS). Wird links in der Seitenleiste, im Overlay und auf dem Handy gezeigt.")
         self.switch(r, self.game_detect, self._save).pack()
         r = self.setting_row(box, "Automatisch auf Roblox umstellen", "Sobald Roblox läuft, werden deine Roblox-Einstellungen "
                              "geladen (Jugendschutz, Boost …).")
         self.switch(r, self.game_auto, self._save).pack()
+        r = self.setting_row(box, "🎶 Playlist pro Spiel", "Startest du dieses Spiel, legt CleanVC automatisch die "
+                             "gewählte Playlist los (nur wenn gerade nichts läuft). Spiel starten, dann hier wählen.")
+        self.gp_lbl = self.lbl(r, "", 8, muted=True, bg=T["panel"])
+        self.gp_lbl.pack(side="left", padx=(0, 6))
+        self.gp_var = tk.StringVar()
+        self.gp_combo = ttk.Combobox(r, textvariable=self.gp_var, state="readonly", width=18)
+        self.gp_combo.pack(side="left")
+        self.gp_combo.bind("<<ComboboxSelected>>", lambda e: self._set_game_playlist())
+        self._refresh_game_playlist()
         r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
                              last=True)
         self.switch(r, self.autostart, self.autostart_changed).pack()
+        box = self.section(col, "🙋 Songwünsche über Discord")
+        r = self.setting_row(box, "Songwünsche an", "Deine Freunde schreiben im Discord  !wunsch Songname  (oder einen "
+                             "Spotify/YouTube-Link) und der Song kommt in deine Warteschlange. !np zeigt, was läuft.")
+        self.switch(r, self.wish_on, self._wish_changed).pack()
+        r = self.setting_row(box, "Bot-Token", "Im Developer Portal bei deiner App unter „Bot“: Token kopieren, "
+                             "„Message Content Intent“ einschalten und den Bot auf deinen Server einladen. "
+                             "Der Token bleibt nur auf deinem PC.")
+        ent = tk.Entry(r, textvariable=self.wish_token, width=22, show="•", bg=T["card"], fg=T["fg"],
+                       insertbackground=T["fg"], relief="flat", font=(FONT, 10))
+        ent.pack(side="left", ipady=5, padx=(0, 6))
+        self.btn(r, "Verbinden", lambda: (self.wish_on.set(True), self._wish_changed(restart=True)), small=True).pack(side="left")
+        r = self.setting_row(box, "Status", None)
+        self.wish_lbl = self.lbl(r, self._wish_status(), 9, muted=True, bg=T["panel"])
+        self.wish_lbl.pack()
+        r = self.setting_row(box, "🚪 Join-Sound", "Kommt ein Freund in deinen Discord-Sprachkanal, spielt CleanVC "
+                             "einen Sound aus deinem Soundboard ab. Braucht den Bot von oben.")
+        self.switch(r, self.join_on, self._wish_changed).pack()
+        r = self.setting_row(box, "Dein Discord-Name", "Damit der Bot weiß, welcher Kanal deiner ist.")
+        ent = tk.Entry(r, textvariable=self.join_owner, width=18, bg=T["card"], fg=T["fg"],
+                       insertbackground=T["fg"], relief="flat", font=(FONT, 10))
+        ent.pack(side="left", ipady=5)
+        ent.bind("<FocusOut>", lambda e: self._wish_changed())
+        r = self.setting_row(box, "Welcher Sound?", None, last=True)
+        cb = ttk.Combobox(r, textvariable=self.join_sound, state="readonly", width=20,
+                          values=[s["name"] for s in self.sounds])
+        cb.pack()
+        cb.bind("<<ComboboxSelected>>", lambda e: self._save())
         box = self.section(col, "💬 Discord-Status")
         r = self.setting_row(box, "„Spielt CleanVC“ in Discord zeigen", "Deine Freunde sehen in Discord, welcher Song gerade "
                              "läuft und welches Spiel du spielst. Discord muss auf dem PC offen sein.")
@@ -4270,6 +4442,39 @@ class App(tk.Tk):
         elif cmd == "error":
             self.status_txt.set("✖ Fehler")
             messagebox.showerror(APP, arg[:800])
+        elif cmd == "wish":
+            q, who, ch = arg
+            self.status_txt.set(f"🙋 Wunsch von {who}: {q[:50]}")
+
+            def work_w(q=q, who=who, ch=ch):
+                qq = q
+                try:
+                    if extras is not None and extras.is_meta_link(q):
+                        name, tracks = extras.resolve_music_link(q)
+                        qq = tracks[0]
+                except Exception:
+                    pass
+                self._yt_jobs([(qq, f"wish:{ch}:{who}")])
+            threading.Thread(target=work_w, daemon=True).start()
+        elif cmd == "join":
+            if self.join_on.get():
+                self._play_join_sound(arg)
+        elif cmd == "yt_done" and arg[2].startswith("wish:"):
+            path, title, target = arg
+            _, ch, who = target.split(":", 2)
+            self._add([path], to_view=False)
+            self.queue_song(path)
+            if not self.player.playing:
+                self.next_track(False)
+                msg = f"▶ Läuft jetzt: **{title}** (Wunsch von {who})"
+            else:
+                msg = f"✔ **{title}** ist in der Warteschlange (Platz {len(self.upnext)})"
+            self.status_txt.set(f"🙋 {who}: {title}")
+            if getattr(self, "wishbot", None):
+                try:
+                    self.wishbot.send(int(ch), msg)
+                except ValueError:
+                    pass
         elif cmd == "yt_done":
             path, title, target = arg
             if target == "sound":

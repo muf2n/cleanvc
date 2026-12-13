@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.5.1"
+VERSION = "3.6.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -835,6 +835,81 @@ class MusicEQ:
         return x.astype(np.float32)
 
 
+def _lp2(fc):
+    w = np.tan(np.pi * fc / SR)
+    k = 1 / (1 + np.sqrt(2) * w + w * w)
+    b = np.array([w * w * k, 2 * w * w * k, w * w * k])
+    a = np.array([1.0, 2 * (w * w - 1) * k, (1 - np.sqrt(2) * w + w * w) * k])
+    return b, a
+
+
+_LP_160 = _lp2(160)
+
+
+class MusicFX:
+    """Musik-Effekte: Slowed + Reverb, Nightcore, Bass-Boost, Karaoke (Gesang raus)."""
+    MODES = {"normal": "Normal", "slowed": "Slowed + Reverb", "nightcore": "Nightcore",
+             "bass": "Bass-Boost", "karaoke": "Karaoke (ohne Gesang)"}
+
+    def __init__(self):
+        self.mode = "normal"
+        self._buf = np.zeros(SR, np.float32)     # Verlauf fuer den Hall
+        self._combs = [(1557, 0.80), (1617, 0.79), (1491, 0.81), (1422, 0.82)]
+        self._cb = [np.zeros(d, np.float32) for d, _ in self._combs]
+        self._ap = [(556, 0.5), (441, 0.5)]
+        self._apx = [np.zeros(d, np.float32) for d, _ in self._ap]
+        self._apy = [np.zeros(d, np.float32) for d, _ in self._ap]
+        self._bass = _shelf(100, 9.0, "low")
+        self._bz = np.zeros((2, 2))
+        self._kz = np.zeros((2, 1))
+
+    @property
+    def rate(self):
+        return {"slowed": 0.85, "nightcore": 1.22}.get(self.mode, 1.0)
+
+    def _reverb(self, x):
+        out = np.zeros_like(x)
+        step = 400
+        for i in range(0, len(x), step):
+            xi = x[i:i + step]
+            k = len(xi)
+            acc = np.zeros(k, np.float32)
+            for j, (d, g) in enumerate(self._combs):
+                b = self._cb[j]
+                y = xi + g * b[:k]
+                self._cb[j] = np.concatenate((b[k:], y)) if k < d else y[-d:]
+                acc += y
+            y = acc * 0.25
+            for j, (d, g) in enumerate(self._ap):
+                bx, by = self._apx[j], self._apy[j]
+                o = -g * y + bx[:k] + g * by[:k]
+                self._apx[j] = np.concatenate((bx[k:], y))
+                self._apy[j] = np.concatenate((by[k:], o))
+                y = o
+            out[i:i + k] = y
+        return out
+
+    def process(self, chunk):
+        m = self.mode
+        if m == "normal" or chunk is None:
+            return chunk
+        if m == "slowed":
+            mono = chunk.mean(axis=1).astype(np.float32)
+            wet = self._reverb(mono)
+            return (chunk * 0.8 + wet[:, None] * 0.45).astype(np.float32)
+        if m == "bass":
+            y, self._bz = signal.lfilter(self._bass[0], self._bass[1], chunk, axis=0, zi=self._bz)
+            return (y * 0.75).astype(np.float32)
+        if m == "karaoke":
+            side = (chunk[:, 0] - chunk[:, 1]) * 0.5
+            mid = (chunk[:, 0] + chunk[:, 1]) * 0.5
+            b, a = _LP_160
+            low, self._kz[:, 0] = signal.lfilter(b, a, mid, zi=self._kz[:, 0])
+            y = (side * 1.4 + low).astype(np.float32)
+            return np.stack([y, y], axis=1)
+        return chunk
+
+
 class Player:
     normalize = True      # alle Songs gleich laut
 
@@ -861,6 +936,8 @@ class Player:
         self.full = False     # Song komplett geladen (fuer Crossfade-Zeitpunkt)
         self.t0 = 0.0         # Songzeit (s) an Position 0 der Daten (fuer Karaoke)
         self.eq = MusicEQ()
+        self.fx = MusicFX()
+        self._rfrac = 0.0
 
     @staticmethod
     def _decode(path):
@@ -991,11 +1068,18 @@ class Player:
                 return np.zeros((n, 2), np.float32)
             limit = self.end_at if self.end_at else len(self.data)
             p0 = self.pos
+            rate = self.fx.rate
+            out_n = n
+            if rate != 1.0:            # Slowed / Nightcore: schneller oder langsamer lesen
+                want = n * rate + self._rfrac
+                n = max(2, int(want))
+                self._rfrac = want - n
             chunk = self.data[self.pos:min(self.pos + n, limit)]
             if self.fade_out:
                 self.fade_out = False
                 self.playing = False
-                c = np.zeros((n, 2), np.float32)
+                chunk = chunk[:out_n]
+                c = np.zeros((out_n, 2), np.float32)
                 c[:len(chunk)] = chunk * np.linspace(1, 0, len(chunk), dtype=np.float32)[:, None]
                 return (c * self.volume).astype(np.float32)
             self.pos += len(chunk)
@@ -1025,7 +1109,17 @@ class Player:
                 self.xf[4] -= n
                 if self.xf[4] <= 0 or op + n >= ol:
                     self.xf = None
+            if out_n != n:
+                src = np.linspace(0, n - 1, out_n)
+                idx = np.arange(n)
+                chunk = np.stack([np.interp(src, idx, chunk[:, 0]), np.interp(src, idx, chunk[:, 1])], 1).astype(np.float32)
+                if self.alt is not None and self.alt_chunk is not None:
+                    a = self.alt_dry
+                    self.alt_dry = np.stack([np.interp(src, idx, a[:, 0]), np.interp(src, idx, a[:, 1])], 1).astype(np.float32)
+                    self.alt_chunk = (self.alt_dry * self.volume).astype(np.float32)
+                n = out_n
             chunk = self.eq.process(chunk)
+            chunk = self.fx.process(chunk)
             if self.voice_opt:
                 # Mono (Voice-Chat ist mono -> keine Ausloeschungen) + Bass-Filter gegen Matsch
                 mono = chunk.mean(axis=1, keepdims=True)

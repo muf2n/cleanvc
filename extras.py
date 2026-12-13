@@ -531,3 +531,126 @@ def resolve_music_link(url):
             seen.add(t)
             out.append(t)
     return (name or "Import")[:40], out
+
+
+# ═══════════════════ Songwünsche + Join-Sound über einen eigenen Discord-Bot ═══════════════════
+class WishBot:
+    """Eigener Discord-Bot: Freunde schreiben  !wunsch <Song oder Link>  -> CleanVC laedt ihn in die Warteschlange.
+    !np zeigt den aktuellen Song. Ausserdem: meldet, wenn jemand in deinen Sprachkanal kommt (Join-Sound)."""
+
+    def __init__(self, on_wish, on_join, now_playing):
+        self.on_wish, self.on_join, self.now_playing = on_wish, on_join, now_playing
+        self.client = self.loop = self.thread = None
+        self.status = "aus"
+        self.owner = ""          # dein Discord-Name (fuer den Join-Sound)
+        self._cool = {}
+
+    @property
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self, token):
+        if self.running or not token:
+            return
+        self.status = "verbindet …"
+        self.thread = threading.Thread(target=self._run, args=(token.strip(),), daemon=True)
+        self.thread.start()
+
+    def _run(self, token):
+        import asyncio, importlib, time as _t
+        try:
+            import discord
+        except ImportError:
+            try:
+                import core
+                self.status = "installiert discord.py (einmalig) …"
+                core._pip("discord.py")
+                importlib.invalidate_caches()
+                import discord
+            except Exception:
+                self.status = "Fehler: discord.py konnte nicht installiert werden"
+                return
+        intents = discord.Intents.default()
+        intents.message_content = True
+        intents.voice_states = True
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        client = discord.Client(intents=intents)
+        self.client = client
+        bot = self
+
+        @client.event
+        async def on_ready():
+            bot.status = f"verbunden als {client.user.name}"
+
+        @client.event
+        async def on_message(msg):
+            if msg.author.bot:
+                return
+            t = msg.content.strip()
+            low = t.lower()
+            for pre in ("!wunsch ", "!song ", "!play "):
+                if low.startswith(pre):
+                    q = t[len(pre):].strip()
+                    if not q:
+                        return
+                    now = _t.time()
+                    if now - bot._cool.get(msg.author.id, 0) < 15:
+                        await msg.reply("⏳ Kurz warten – max. ein Wunsch alle 15 Sekunden.")
+                        return
+                    bot._cool[msg.author.id] = now
+                    await msg.reply(f"🎵 Wird geladen: **{q[:80]}**")
+                    bot.on_wish(q, msg.author.display_name, msg.channel.id)
+                    return
+            if low in ("!np", "!song", "!jetzt"):
+                await msg.reply("🎧 Läuft gerade: **" + (bot.now_playing() or "nichts") + "**")
+            elif low in ("!hilfe", "!cleanvc"):
+                await msg.reply("**CleanVC** 🎵\n`!wunsch <Song oder Link>` – Song wünschen\n`!np` – was läuft gerade?")
+
+        @client.event
+        async def on_voice_state_update(member, before, after):
+            ch = after.channel
+            if member.bot or ch is None or (before.channel is not None and before.channel.id == ch.id):
+                return
+            own = (bot.owner or "").strip().lower()
+            if not own or own in (member.name.lower(), member.display_name.lower()):
+                return
+            if any(own in (m.name.lower(), m.display_name.lower()) for m in ch.members):
+                bot.on_join(member.display_name)
+
+        try:
+            self.loop.run_until_complete(client.start(token))
+        except discord.LoginFailure:
+            self.status = "Fehler: Bot-Token ist falsch"
+        except discord.PrivilegedIntentsRequired:
+            self.status = "Fehler: „Message Content Intent“ im Developer Portal einschalten"
+        except Exception as e:
+            if self.status != "aus":
+                self.status = f"Fehler: {str(e)[:80]}"
+        finally:
+            self.client = None
+
+    def send(self, channel_id, text):
+        c, loop = self.client, self.loop
+        if not c or not loop:
+            return
+
+        async def go():
+            ch = c.get_channel(channel_id) or await c.fetch_channel(channel_id)
+            await ch.send(text)
+        try:
+            import asyncio
+            asyncio.run_coroutine_threadsafe(go(), loop)
+        except Exception:
+            pass
+
+    def stop(self):
+        self.status = "aus"
+        c, loop = self.client, self.loop
+        if c and loop:
+            try:
+                import asyncio
+                asyncio.run_coroutine_threadsafe(c.close(), loop)
+            except Exception:
+                pass
+        self.thread = None

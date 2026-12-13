@@ -12,3 +12,4 @@ imageio-ffmpeg
 faster-whisper
 qrcode
 pypresence
+discord.py

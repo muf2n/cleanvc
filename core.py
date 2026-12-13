@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "2.8.1"
+VERSION = "2.8.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -418,6 +418,13 @@ class LiveCensor:
                 continue
             if self.mode == "silence":
                 out[i0:i1] = 0
+                f = int(0.01 * SR)            # 10 ms weiche Kanten, damit es nicht knackt
+                if i0 > 0:
+                    j = max(0, i0 - f)
+                    out[j:i0] *= np.linspace(1, 0, i0 - j, dtype=np.float32)[:, None]
+                if i1 < k:
+                    j = min(k, i1 + f)
+                    out[i1:j] *= np.linspace(0, 1, j - i1, dtype=np.float32)[:, None]
             elif self.mode == "sound" and self.sound is not None and len(self.sound):
                 off = (a0 + i0) - s0          # Position innerhalb des Schimpfworts
                 idx = (np.arange(off, off + (i1 - i0)) % len(self.sound))

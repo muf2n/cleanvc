@@ -1520,6 +1520,10 @@ class App(tk.Tk):
                        padx=10, pady=6, cursor="hand2")
         add.pack(side="left")
         add.bind("<Button-1>", lambda e: self.new_playlist())
+        imp = tk.Label(self.chip_row, text="📥 Importieren", bg=T["bg"], fg=T["muted"], font=(FONT, 9, "bold"),
+                       padx=10, pady=6, cursor="hand2")
+        imp.pack(side="left")
+        imp.bind("<Button-1>", lambda e: self.import_playlist_dialog())
 
     def set_view(self, v):
         self.view = v if v in self.playlists else None
@@ -1663,9 +1667,138 @@ class App(tk.Tk):
         m.add_command(label="  ▶   Abspielen", command=lambda: (self.set_view(name), self.play_view(False)))
         m.add_command(label="  ⇄   Zufällig abspielen", command=lambda: (self.set_view(name), self.play_view(True)))
         m.add_separator()
+        m.add_command(label="  📋  Teilen-Code kopieren (für Discord)", command=lambda: self.copy_playlist_code(name))
+        m.add_command(label="  📤  Als Datei exportieren …", command=lambda: self.export_playlist_file(name))
+        m.add_separator()
         m.add_command(label="  ✎   Umbenennen …", command=lambda: self.rename_playlist(name))
         m.add_command(label="  🗑   Playlist löschen", command=lambda: self.delete_playlist(name))
         m.tk_popup(e.x_root, e.y_root)
+
+    # ───────────── Playlisten exportieren / importieren ─────────────
+    def _playlist_data(self, name):
+        songs = []
+        for p in self.playlists.get(name, []):
+            src = (self.checks.get(p) or {}).get("source") or p      # bei zensierten Kopien das Original teilen
+            title = os.path.splitext(os.path.basename(src))[0]
+            if title not in [s["t"] for s in songs]:
+                songs.append({"t": title, "d": int(self.durs.get(p) or 0)})
+        return {"cleanvc_playlist": 1, "name": name, "songs": songs}
+
+    @staticmethod
+    def _encode_code(data):
+        import base64, zlib
+        raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return "CVC1:" + base64.urlsafe_b64encode(zlib.compress(raw, 9)).decode("ascii")
+
+    @staticmethod
+    def _decode_code(text):
+        import base64, zlib, re as _re
+        m = _re.search(r"CVC1:([A-Za-z0-9_\-=]+)", text.replace("\n", "").replace(" ", ""))
+        if not m:
+            raise ValueError("Kein CleanVC-Code gefunden (beginnt mit CVC1:)")
+        return json.loads(zlib.decompress(base64.urlsafe_b64decode(m.group(1))).decode("utf-8"))
+
+    def copy_playlist_code(self, name):
+        data = self._playlist_data(name)
+        if not data["songs"]:
+            return messagebox.showinfo(APP, "Die Playlist ist leer.")
+        code = self._encode_code(data)
+        self.clipboard_clear()
+        self.clipboard_append(code)
+        extra = "" if len(code) < 1900 else "\n\n⚠ Der Code ist sehr lang – für Discord lieber „Als Datei exportieren“ nehmen."
+        messagebox.showinfo(APP, f"📋 Code für „{name}“ ({len(data['songs'])} Songs) kopiert!\n\n"
+                                 "Einfach in Discord einfügen. Dein Freund klickt in CleanVC auf „📥 Importieren“ "
+                                 "und fügt den Code dort ein." + extra)
+
+    def export_playlist_file(self, name):
+        data = self._playlist_data(name)
+        if not data["songs"]:
+            return messagebox.showinfo(APP, "Die Playlist ist leer.")
+        safe = "".join(ch for ch in name if ch.isalnum() or ch in " -_").strip() or "Playlist"
+        f = filedialog.asksaveasfilename(title="Playlist exportieren", initialfile=f"{safe}.cleanvc",
+                                         defaultextension=".cleanvc",
+                                         filetypes=[("CleanVC-Playlist", "*.cleanvc"), ("Alle Dateien", "*.*")])
+        if not f:
+            return
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+        self.status_txt.set(f"📤 „{name}“ exportiert ({len(data['songs'])} Songs)")
+
+    def import_playlist_dialog(self):
+        T = self.T
+        w = tk.Toplevel(self)
+        w.title("Playlist importieren")
+        w.configure(bg=T["panel"])
+        w.transient(self)
+        w.geometry(f"+{self.winfo_rootx() + 380}+{self.winfo_rooty() + 160}")
+        self.lbl(w, "Playlist importieren", 15, bold=True, bg=T["panel"]).pack(anchor="w", padx=20, pady=(16, 4))
+        self.lbl(w, "Teilen-Code einfügen (beginnt mit CVC1:) – oder eine .cleanvc-Datei öffnen.", 9, muted=True,
+                 bg=T["panel"]).pack(anchor="w", padx=20)
+        txt = tk.Text(w, height=5, width=60, bg=T["card"], fg=T["fg"], insertbackground=T["fg"], relief="flat",
+                      font=(FONT, 9), wrap="char")
+        txt.pack(padx=20, pady=10)
+        try:
+            clip = self.clipboard_get()
+            if "CVC1:" in clip:
+                txt.insert("1.0", clip)            # Code aus der Zwischenablage schon einfuegen
+        except Exception:
+            pass
+        bot = tk.Frame(w, bg=T["panel"])
+        bot.pack(fill="x", padx=20, pady=(0, 16))
+
+        def from_code():
+            try:
+                data = self._decode_code(txt.get("1.0", "end"))
+            except Exception as ex:
+                return messagebox.showerror(APP, f"Code ungültig:\n{ex}", parent=w)
+            w.destroy()
+            self.import_playlist(data)
+
+        def from_file():
+            f = filedialog.askopenfilename(title="Playlist öffnen", parent=w,
+                                           filetypes=[("CleanVC-Playlist", "*.cleanvc *.json"), ("Alle Dateien", "*.*")])
+            if not f:
+                return
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except Exception as ex:
+                return messagebox.showerror(APP, f"Datei konnte nicht gelesen werden:\n{ex}", parent=w)
+            w.destroy()
+            self.import_playlist(data)
+        self.btn(bot, "📂 Datei öffnen …", from_file, small=True).pack(side="left")
+        self.btn(bot, "Importieren", from_code, accent=True, small=True).pack(side="right")
+        txt.focus_set()
+
+    def import_playlist(self, data):
+        if not isinstance(data, dict) or "songs" not in data:
+            return messagebox.showerror(APP, "Das ist keine CleanVC-Playlist.")
+        base = str(data.get("name") or "Importiert")[:40]
+        name, k = base, 2
+        while name in self.playlists:
+            name, k = f"{base} {k}", k + 1
+        have = {os.path.splitext(os.path.basename(p))[0].lower(): p for p in self.playlist}
+        found, missing = [], []
+        for s in data["songs"]:
+            t = str(s.get("t", "")).strip()
+            if not t:
+                continue
+            p = have.get(t.lower())
+            (found if p else missing).append(p or t)
+        self.playlists[name] = found
+        self._save()
+        msg = f"📥 „{name}“: {len(found) + len(missing)} Songs.\n✔ {len(found)} hast du schon."
+        if missing:
+            msg += f"\n⬇ {len(missing)} fehlen – jetzt von YouTube laden? (ca. {max(1, len(missing) // 4)} Min.)"
+            dl = messagebox.askyesno(APP, msg)
+        else:
+            messagebox.showinfo(APP, msg)
+            dl = False
+        self.view = name
+        self.show("music")
+        self._render_songs()
+        if dl:
+            self._yt_jobs([(t, "pl:" + name) for t in missing])
 
     def new_playlist(self, add_path=None):
         n = simpledialog.askstring(APP, "Name der neuen Playlist:", parent=self)

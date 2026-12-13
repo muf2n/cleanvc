@@ -1,9 +1,9 @@
 {
- "version": "3.2.0",
- "notes": "Schlichtes Design (ohne Farbverläufe), Stimmeffekte entfernt, Lautstärke angleichen, Sleep-Timer, Statistiken, Stream-Deck-Befehle, Mithören direkt in der Player-Leiste.",
+ "version": "3.3.0",
+ "notes": "Playlisten teilen: als Code (für Discord) oder als Datei exportieren und importieren – fehlende Songs werden automatisch geladen.",
  "files": {
-  "core.py": "d46306ea21fc3c72214ce0caf5bcad378c08e5b61b5b8a567cf714833e234676",
-  "cleanvc.py": "030579ba210fe3f55d5b2f9e84b3c48a7c15f3153d666b22795e1fd981945dbd",
+  "core.py": "8a89ffce1c4d22ec49ee298a2e3cf6e79a98cb5d2ee4da67140d40b46617c780",
+  "cleanvc.py": "ef4352cea2589b56000268b368c3d135672c2d66111d1412b8986d4d059424ef",
   "extras.py": "0f2d82c1d3dd912ed78bc954da0e4b638a2dd685ab95726049e9c3727690913a",
   "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
  }

@@ -722,6 +722,7 @@ class App(tk.Tk):
         self.find_var, self.song_filter = V.StringVar(value=""), V.StringVar(value="all")
         self.yt_clean = V.BooleanVar(value=True)
         self.rbx_rules = V.BooleanVar(value=True)
+        self.rbx_guard = V.BooleanVar(value=True)
         self.game = None
         self.norm = V.BooleanVar(value=True)
         self.dc_status = V.BooleanVar(value=False)
@@ -847,6 +848,7 @@ class App(tk.Tk):
         self.join_sound.set(c.get("join_sound", ""))
         self.ov_viz.set(c.get("ov_viz", True))
         self.rbx_rules.set(c.get("rbx_rules", True))
+        self.rbx_guard.set(c.get("rbx_guard", True))
         self.song_filter.set(c.get("song_filter", "all"))
         self.yt_clean.set(c.get("yt_clean", True))
         core.YT_CLEAN = self.yt_clean.get()
@@ -877,7 +879,7 @@ class App(tk.Tk):
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -1235,15 +1237,20 @@ class App(tk.Tk):
         rt.pack(pady=(10, 2), anchor="e")
         self.lbl(rt, "Lauter:", 8, muted=True, bg=T["side"]).pack(side="left", padx=(0, 6))
         self.seg(rt, self.boost, [(0, "Aus"), (1, "Boost"), (2, "Mega")],
-                 cmd=lambda: setattr(self.engine, "boost", self.boost.get())).pack(side="left")
+                 cmd=self._boost_changed).pack(side="left")
         rb = tk.Frame(right, bg=T["side"])
         rb.pack(anchor="e")
         self.lbl(rb, "🔈", 10, bg=T["side"]).pack(side="left")
         self.music_vol_lbl = self.lbl(rb, f"{int(self.vol_music.get())}%", 8, muted=True, bg=T["side"], width=5)
 
         def mv(v):
-            self.player.volume = float(v) / 100
-            self.music_vol_lbl.config(text=f"{int(float(v))}%")
+            v = float(v)
+            if self._guard_on() and v > self.RBX_MAX_VOL:
+                v = self.RBX_MAX_VOL
+                self.after_idle(lambda: self.vol_music.set(self.RBX_MAX_VOL))
+                self.status_txt.set(f"🛡 Roblox-Schutz: Musik im Roblox-Modus höchstens {self.RBX_MAX_VOL} %")
+            self.player.volume = v / 100
+            self.music_vol_lbl.config(text=f"{int(v)}%")
         Slider(rb, self.vol_music, 200, mv, T, length=150).pack(side="left", padx=6)
         self.vol_music.trace_add("write", lambda *a: self.music_vol_lbl.config(text=f"{int(self.vol_music.get())}%")
                                  if self.music_vol_lbl.winfo_exists() else None)
@@ -2334,6 +2341,38 @@ class App(tk.Tk):
             self.status_txt.set("🎮 Roblox erkannt – Einstellungen für Roblox geladen")
             self._build_ui()
             self.show(self.page)
+
+    RBX_MAX_VOL = 60
+
+    def _guard_on(self):
+        return bool(getattr(self, "rbx_guard", None) and self.rbx_guard.get() and self.target.get() == "roblox")
+
+    def _apply_guard(self):
+        """Roblox-Schutz: im Roblox-Modus kein Boost/Mega und Lautstaerke begrenzen."""
+        if not self._guard_on():
+            return
+        if self.boost.get():
+            self.boost.set(0)
+            self.engine.boost = 0
+        if self.vol_music.get() > self.RBX_MAX_VOL:
+            self.vol_music.set(self.RBX_MAX_VOL)
+            self.player.volume = self.RBX_MAX_VOL / 100
+
+    def _boost_changed(self):
+        if self._guard_on() and self.boost.get():
+            self.boost.set(0)
+            self.status_txt.set("🛡 Roblox-Schutz: Boost/Mega ist im Roblox-Modus aus (zu laut = VC-Sperre)")
+        self.engine.boost = self.boost.get()
+
+    def _guard_warn(self):
+        """Einmal pro Start vor dem ersten Song im Roblox-Modus warnen. True = abspielen."""
+        if not self._guard_on() or getattr(self, "_guard_ok", False):
+            return True
+        ok = messagebox.askyesno(APP, "🚨 Achtung, Roblox-Modus\n\nRoblox wertet Musik im Voice-Chat als Störung "
+                                      "und kann deinen Voice-Chat dafür sperren – auch bei sauberen Songs.\n\n"
+                                      "Für Musik mit Freunden ist Discord sicherer.\n\nTrotzdem abspielen?")
+        self._guard_ok = ok
+        return ok
 
     def _rbx_changed(self):
         core.ROBLOX_RULES = self.rbx_rules.get()
@@ -3533,6 +3572,10 @@ class App(tk.Tk):
                              "persönliche Infos (Nummer, Adresse, Wohnort) und andere Apps (Snapchat, Discord …). "
                              "Gilt für Songs, Spotify/Discord und dein Mikro.")
         self.switch(r, self.rbx_rules, self._rbx_changed).pack()
+        r = self.setting_row(box, "🚨 Roblox-Schutz (gegen VC-Sperren)", "Roblox wertet Musik im Voice-Chat als Störung – "
+                             "besonders laute. Im Roblox-Modus: kein Boost/Mega, Musik höchstens "
+                             f"{self.RBX_MAX_VOL} % und vor dem ersten Song eine Warnung. Für Musik lieber Discord nehmen.")
+        self.switch(r, self.rbx_guard, lambda: (self._apply_guard(), self._save())).pack()
         r = self.setting_row(box, "✅ Beim Laden die Clean-Version suchen", "Gibst du oben einen Songnamen ein, sucht CleanVC "
                              "zuerst nach der Clean- bzw. Radio-Version. Gibt es keine, wird die normale geladen "
                              "(und automatisch zensiert).")
@@ -3647,6 +3690,7 @@ class App(tk.Tk):
         self.music_vol_lbl.config(text=f"{int(pr['music'])}%")
         self.boost.set(int(pr["boost"]))
         self.engine.boost = int(pr["boost"])
+        self._apply_guard()
         self.vopt.set(pr["vopt"])
         self.player.voice_opt = pr["vopt"]
         self.lock.set(pr["lock"])
@@ -3750,6 +3794,8 @@ class App(tk.Tk):
 
     def play_index(self, i, ask=True):
         if not (0 <= i < len(self.playlist)):
+            return
+        if ask and not self._guard_warn():
             return
         path = self.playlist[i]
         why = (self.checks.get(path) or {}).get("why", "")

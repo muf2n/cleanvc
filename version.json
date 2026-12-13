@@ -1,9 +1,9 @@
 {
- "version": "3.8.2",
- "notes": "Songtexte werden jetzt auch bei Clean-/Radio-Versionen gefunden (Titel wie „(Clean Lyrics)“, „Audio Clean Version“). Songs ohne Songtext werden einmal neu geprüft.",
+ "version": "3.9.0",
+ "notes": "Neu: 🚨 Roblox-Schutz – im Roblox-Modus kein Boost/Mega, Musik höchstens 60 % und eine Warnung vor dem ersten Song (gegen VC-Sperren).",
  "files": {
-  "core.py": "4ab1bb8954bdf8e542a2169b601ee7117b6a6dbb11715273d2937348e4711824",
-  "cleanvc.py": "a78a4073709399b0b8b1131ed690d76147256737b945ceb2e3597fcd91ca82c3",
+  "core.py": "24db9f09e549732e39a4d2feb1060e0e8e53629b386d781afe0fc8b5627ff004",
+  "cleanvc.py": "78c4bbf446f67b8cb6857e71de4768fb890aec41e8e15309aedb1c74e05ac984",
   "extras.py": "ab583e0582841c4794857c9a4703a4fe5f175b48e80cdfe071382f482d704a45",
   "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }

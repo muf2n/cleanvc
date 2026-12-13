@@ -60,7 +60,7 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.5.0"
+VERSION = "3.5.1"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -1054,6 +1054,66 @@ def _shelf(f0, gain_db, kind):
     return np.array(b) / a[0], np.array(a) / a[0]
 
 
+class NoiseSuppressor:
+    """Echte Geraeuschunterdrueckung (spektral) – nur fuers Mikro.
+    Lernt das Dauerrauschen (Luefter, PC, Rauschen) laufend selbst und zieht es aus der Stimme raus.
+    Latenz: ca. 11 ms."""
+    N, H = 512, 256
+
+    def __init__(self):
+        self.on = True
+        self.strength = 0.6          # 0..1
+        self.win = np.sqrt(np.hanning(self.N + 1)[:-1]).astype(np.float32)
+        nb = self.N // 2 + 1
+        self.inbuf = np.zeros(self.N, np.float32)
+        self.pend = np.zeros(0, np.float32)
+        self.ola = np.zeros(self.N, np.float32)
+        self.outq = np.zeros(self.N, np.float32)
+        self.P = np.full(nb, 1e-7)
+        self.noise = np.full(nb, 1e-7)
+        self.g = np.ones(nb)
+        self.frames = 0
+
+    def _frame(self, fr):
+        X = np.fft.rfft(fr * self.win)
+        p = X.real ** 2 + X.imag ** 2
+        self.P = 0.6 * self.P + 0.4 * p
+        # Rauschboden: faellt sofort, steigt nur langsam (Sprache wird nicht als Rauschen gelernt)
+        self.frames += 1
+        if self.frames <= 40:
+            self.noise = self.P.copy() if self.frames == 1 else np.minimum(self.P, self.noise * 1.05)
+        else:
+            self.noise = np.minimum(self.P, self.noise * 1.004 + 1e-12)
+        if self.frames < 20:          # erste 0,1 s nur lernen
+            return np.fft.irfft(X).astype(np.float32) * self.win
+        over = 1.0 + self.strength * 3.0
+        floor = 0.25 - self.strength * 0.2
+        g = 1.0 - over * self.noise / (self.P + 1e-12)
+        g = np.clip(g, floor, 1.0)
+        g = np.convolve(g, (0.25, 0.5, 0.25), mode="same")
+        self.g = np.where(g > self.g, g, 0.65 * self.g + 0.35 * g)
+        return np.fft.irfft(X * self.g).astype(np.float32) * self.win
+
+    def process(self, x):
+        if not self.on or self.strength <= 0.01:
+            return x
+        n = len(x)
+        self.pend = np.concatenate((self.pend, x.astype(np.float32)))
+        outs = [self.outq]
+        H, N = self.H, self.N
+        while len(self.pend) >= H:
+            self.inbuf[:-H] = self.inbuf[H:]
+            self.inbuf[-H:] = self.pend[:H]
+            self.pend = self.pend[H:]
+            self.ola += self._frame(self.inbuf)
+            outs.append(self.ola[:H].copy())
+            self.ola[:-H] = self.ola[H:]
+            self.ola[-H:] = 0
+        q = np.concatenate(outs)
+        self.outq = q[n:]
+        return q[:n]
+
+
 class MicProcessor:
     """Mikro anpassen: Brummfilter, Bass/Hoehen, Rauschsperre (Noise-Gate), automatische Lautstaerke."""
 
@@ -1070,6 +1130,7 @@ class MicProcessor:
         self._gg = 1.0
         self._hold = 0
         self._comp = Compressor(target=0.12, max_gain=4.0)
+        self.ns = NoiseSuppressor()
         self.level = 0.0         # Pegel nach der Bearbeitung (fuer die Anzeige)
         self.raw_level = 0.0
 
@@ -1088,6 +1149,7 @@ class MicProcessor:
         self.raw_level = max(self.raw_level * 0.85, float(np.max(np.abs(x))) if len(x) else 0)
         if self.hpf:
             x, self._hz = signal.lfilter(self._hb, self._ha, x, zi=self._hz)
+        x = self.ns.process(x)
         if abs(self.bass) > 0.2:
             x = self._eqf("low", 200, self.bass, x)
         if abs(self.treble) > 0.2:

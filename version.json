@@ -1,9 +1,9 @@
 {
- "version": "3.5.0",
- "notes": "Neu: Links von Spotify, Apple Music, Deezer, Tidal, SoundCloud, TikTok, Bandcamp … einfügen – auch ganze Playlisten (YouTube-Playlisten, SoundCloud-Sets, Spotify/Deezer/Apple-Playlisten).",
+ "version": "3.5.1",
+ "notes": "Neu: Geräuschunterdrückung nur fürs Mikro (Musik bleibt unberührt). CleanVC kann nur noch einmal laufen – keine doppelte Stimme mehr.",
  "files": {
-  "core.py": "067b7c13396cb960488a3725cbbed5a1e7d51791a95dbad4e4f3bf42ec3acfc3",
-  "cleanvc.py": "3964c9dae33f8726fba3e3a97636d265b0dab09028b3a9b9675bf3fa38f56828",
+  "core.py": "90d7e601135a167d19699f786f985d5f6c64eb79939583cd11677b6878af5182",
+  "cleanvc.py": "f6542df8cf9d30e9d14e488ed899267b2c778e7f96a4be99a69025ae6b791c17",
   "extras.py": "3baeeafa24b3e303864bebad35782a463854a418991cf1512ff64171c116775c",
   "requirements.txt": "6b39d9da57b686c05ffdae88878e5dcdc5ff71d0c2ada1c1864e8104af3462c1"
  }

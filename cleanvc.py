@@ -13,6 +13,7 @@ import json
 import queue
 import random
 import threading
+import time
 import traceback
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -712,6 +713,7 @@ class App(tk.Tk):
         self.auto_censor = V.BooleanVar(value=True)
         self.mic_hpf, self.mic_auto = V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.mic_bass, self.mic_treble, self.mic_gate = V.DoubleVar(value=0), V.DoubleVar(value=0), V.DoubleVar(value=0)
+        self.mic_ns, self.mic_ns_amt = V.BooleanVar(value=True), V.DoubleVar(value=60)
 
     def _load_state(self):
         c = self.cfg
@@ -745,6 +747,8 @@ class App(tk.Tk):
         self.mic_bass.set(mp.get("bass", 0))
         self.mic_treble.set(mp.get("treble", 0))
         self.mic_gate.set(mp.get("gate", 0))
+        self.mic_ns.set(mp.get("ns", True))
+        self.mic_ns_amt.set(mp.get("ns_amt", 60))
         self._apply_mic()
         self.engine.hear_beep = self.hear_beep.get()
         self.shuffle.set(c.get("shuffle", False))
@@ -824,7 +828,8 @@ class App(tk.Tk):
                    shuffle=self.shuffle.get(), loop=self.loop.get(), hear_beep=self.hear_beep.get(), stable=self.stable.get(),
                    auto_censor=self.auto_censor.get(), playlists=self.playlists, view=self.view,
                    mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
-                                 treble=self.mic_treble.get(), gate=self.mic_gate.get()))
+                                 treble=self.mic_treble.get(), gate=self.mic_gate.get(),
+                                 ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()))
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=1)
@@ -2568,6 +2573,7 @@ class App(tk.Tk):
         mp = self.engine.mic_proc
         mp.hpf, mp.autolevel = self.mic_hpf.get(), self.mic_auto.get()
         mp.bass, mp.treble, mp.gate = self.mic_bass.get(), self.mic_treble.get(), self.mic_gate.get() / 100
+        mp.ns.on, mp.ns.strength = self.mic_ns.get(), self.mic_ns_amt.get() / 100
 
     def _page_mic(self, page):
         T = self.T
@@ -2601,6 +2607,11 @@ class App(tk.Tk):
         self.slider(L, "Höhen", self.mic_treble, lambda v: self._apply_mic(), maxv=12, minv=-12, unit=" dB").pack(fill="x", pady=3)
         R = self.card(cols, "🧹  Störgeräusche")
         R.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        self.toggle(R, "🔇 Geräuschunterdrückung (nur Mikro, Musik bleibt unberührt)", self.mic_ns, self._apply_mic).pack(anchor="w", pady=2)
+        self.slider(R, "Stärke", self.mic_ns_amt, lambda v: self._apply_mic()).pack(fill="x", pady=3)
+        self.lbl(R, "Tipp: Schalte dafür in Discord unter Sprache & Video die Rauschunterdrückung (Krisp) "
+                    "und die Echo-Unterdrückung aus – sonst filtert Discord auch die Musik und den Piep weg.", 8,
+                 muted=True, bg=T["panel"], wraplength=360, justify="left").pack(anchor="w", pady=(0, 8))
         self.slider(R, "Rauschsperre", self.mic_gate, lambda v: self._apply_mic()).pack(fill="x", pady=3)
         self.lbl(R, "Schaltet das Mikro stumm, solange du nicht redest (Tastatur, Lüfter, Atmen). 0 = aus. "
                     "Langsam hochziehen, bis Hintergrundgeräusche weg sind.", 8, muted=True, bg=T["panel"],
@@ -2614,6 +2625,8 @@ class App(tk.Tk):
         self.mic_bass.set(0)
         self.mic_treble.set(0)
         self.mic_gate.set(0)
+        self.mic_ns.set(True)
+        self.mic_ns_amt.set(60)
         self.mic_hpf.set(True)
         self.mic_auto.set(False)
         self.vol_mic.set(100)
@@ -3989,7 +4002,8 @@ class App(tk.Tk):
         except Exception:
             pass
         import subprocess
-        subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "cleanvc.py")], cwd=BASE_DIR)
+        _release_single()
+        subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "cleanvc.py"), "--restart"], cwd=BASE_DIR)
         self.destroy()
 
     # ═════════════════════════════ Hotkeys & Update-Schleife ═════════════════════════════
@@ -4462,9 +4476,69 @@ class App(tk.Tk):
         self.destroy()
 
 
-if __name__ == "__main__":
+# ── Nur eine CleanVC gleichzeitig (sonst kommt die Stimme doppelt ins Kabel) ──
+_SINGLE_PORT = 47819
+_single_sock = None
+
+
+def _claim_single():
+    """True = wir sind die einzige CleanVC. Sonst wird die offene nach vorne geholt."""
+    global _single_sock
+    import socket
+    tries = 40 if "--restart" in sys.argv else 1   # beim Update-Neustart kurz warten, bis die alte zu ist
+    for i in range(tries):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.bind(("127.0.0.1", _SINGLE_PORT))
+            s.listen(2)
+            _single_sock = s
+            return True
+        except OSError:
+            s.close()
+            if i < tries - 1:
+                time.sleep(0.15)
     try:
-        App().mainloop()
+        with socket.create_connection(("127.0.0.1", _SINGLE_PORT), timeout=1.5) as c:
+            c.sendall(b"show")
+    except OSError:
+        pass
+    return False
+
+
+def _release_single():
+    global _single_sock
+    try:
+        if _single_sock:
+            _single_sock.close()
+    except Exception:
+        pass
+    _single_sock = None
+
+
+def _single_listener(app):
+    s = _single_sock
+    if not s:
+        return
+
+    def loop():
+        while _single_sock is s:
+            try:
+                c, _ = s.accept()
+                with c:
+                    if c.recv(16).startswith(b"show"):
+                        app.hotq.put(("show", None))
+            except OSError:
+                return
+    threading.Thread(target=loop, daemon=True).start()
+
+
+if __name__ == "__main__":
+    if not _claim_single():
+        sys.exit(0)
+    try:
+        _app = App()
+        _single_listener(_app)
+        _app.mainloop()
     except Exception:
         with open(os.path.join(BASE_DIR, "crash_log.txt"), "w", encoding="utf-8") as f:
             traceback.print_exc(file=f)

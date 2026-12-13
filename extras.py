@@ -157,7 +157,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
 .err{position:fixed;left:16px;right:16px;bottom:20px;background:#3a1c25;color:#ffb3bf;padding:12px;border-radius:14px;text-align:center;display:none;z-index:9}
 </style></head><body>
 <div class="hero"><div class="bgblur" id="bgb"></div>
-<div class="top"><div class="logo">♪</div><b>CleanVC</b><small><span class="dot"></span>verbunden</small></div>
+<div class="top"><div class="logo">♪</div><b>CleanVC</b><small><span class="dot"></span><span id="gm">verbunden</span></small></div>
 <div class="np"><div class="cover" id="cov">♪</div><div class="title" id="tt">Nichts ausgewählt</div><div class="sub" id="sub">Tippe unten auf einen Song</div>
 <div class="prog"><div class="bar"><i id="pb"></i></div><div class="times"><span id="t1">0:00</span><span id="t2">0:00</span></div></div>
 <div class="ctl"><button class="ib sm" id="shuf" onclick="c('shuffle')"><svg viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2 1.4-1.4zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4h-5.5zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2-3.2-3.1z"/></svg></button>
@@ -179,7 +179,7 @@ function c(a,v){fetch('/api/cmd?k='+K+'&c='+a+(v!==undefined?'&v='+encodeURIComp
 function tab(n){$('songs').style.display=n==1?'':'none';$('sounds').style.display=n==2?'':'none';$('t_s').className=n==1?'on':'';$('t_b').className=n==2?'on':''}
 function esc(s){return s.replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
 const PLAY='<path d="M8 5v14l11-7z"/>',PAUSE='<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
-function load(){fetch('/api/state?k='+K).then(r=>r.json()).then(d=>{$('err').style.display='none';if(!d.songs)return;
+function load(){fetch('/api/state?k='+K).then(r=>r.json()).then(d=>{$('err').style.display='none';if(!d.songs)return;$('gm').textContent=d.game||'verbunden';
 $('tt').textContent=d.title||'Nichts ausgewählt';$('sub').textContent=d.title?(d.view||'Alle Songs'):'Tippe unten auf einen Song';
 $('pi').innerHTML=d.playing?PAUSE:PLAY;$('pb').style.width=(d.len?100*d.pos/d.len:0)+'%';$('t1').textContent=fmt(d.pos);$('t2').textContent=fmt(d.len);
 $('shuf').classList.toggle('on',d.shuffle);$('loop').classList.toggle('on',d.loop);
@@ -287,3 +287,92 @@ def qr_image(text, size=220):
         import qrcode
     img = qrcode.make(text, border=2).convert("RGB")
     return img.resize((size, size))
+
+
+# ───────────────────────── Spiel-Erkennung ─────────────────────────
+GAMES = {
+    "robloxplayerbeta.exe": "Roblox", "robloxstudiobeta.exe": "Roblox Studio",
+    "fortniteclient-win64-shipping.exe": "Fortnite", "javaw.exe": "Minecraft", "minecraft.windows.exe": "Minecraft",
+    "valorant-win64-shipping.exe": "Valorant", "cs2.exe": "Counter-Strike 2", "gta5.exe": "GTA V",
+    "gta5_enhanced.exe": "GTA V", "rocketleague.exe": "Rocket League", "among us.exe": "Among Us",
+    "r5apex.exe": "Apex Legends", "r5apex_dx12.exe": "Apex Legends", "overwatch.exe": "Overwatch 2",
+    "leagueoflegends.exe": "League of Legends", "league of legends.exe": "League of Legends",
+    "fallguys_client_game.exe": "Fall Guys", "eldenring.exe": "Elden Ring", "rainbowsix.exe": "Rainbow Six Siege",
+    "cod.exe": "Call of Duty", "cod24-cod.exe": "Call of Duty", "rustclient.exe": "Rust", "deadbydaylight-win64-shipping.exe":
+    "Dead by Daylight", "genshinimpact.exe": "Genshin Impact", "zenlesszonezero.exe": "Zenless Zone Zero",
+    "starrail.exe": "Honkai: Star Rail", "palworld-win64-shipping.exe": "Palworld", "terraria.exe": "Terraria",
+    "stardew valley.exe": "Stardew Valley", "fifa.exe": "EA FC", "fc25.exe": "EA FC 25", "fc26.exe": "EA FC 26",
+    "marvel-win64-shipping.exe": "Marvel Rivals", "repo.exe": "R.E.P.O.", "lethal company.exe": "Lethal Company",
+}
+_place_names = {}
+
+
+def _roblox_place():
+    """Liest aus den neuesten Roblox-Logdateien, in welchem Spiel (Place-ID) man gerade ist."""
+    d = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "logs")
+    try:
+        logs = sorted((os.path.join(d, f) for f in os.listdir(d) if f.endswith(".log")), key=os.path.getmtime)
+    except Exception:
+        return None
+    for f in reversed(logs[-3:]):
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(max(0, os.path.getsize(f) - 3_000_000))
+                txt = fh.read().decode("utf-8", "ignore")
+        except Exception:
+            continue
+        ids = re.findall(r"(?:place\s+|placeid[=:]\s*|placeId=)(\d{5,})", txt, re.I)
+        if ids:
+            return ids[-1]
+    return None
+
+
+def _roblox_game_name(place_id):
+    if place_id in _place_names:
+        return _place_names[place_id]
+    name = None
+    try:
+        h = {"User-Agent": "CleanVC"}
+        with urllib.request.urlopen(urllib.request.Request(
+                f"https://apis.roblox.com/universes/v1/places/{place_id}/universe", headers=h), timeout=8) as r:
+            uid = json.load(r).get("universeId")
+        if uid:
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"https://games.roblox.com/v1/games?universeIds={uid}", headers=h), timeout=8) as r:
+                data = json.load(r).get("data") or []
+            if data:
+                name = data[0].get("name")
+    except Exception:
+        pass
+    _place_names[place_id] = name
+    return name
+
+
+def detect_game():
+    """Rueckgabe: dict(game, detail, exe) oder None, wenn kein bekanntes Spiel laeuft."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    found = None
+    for p in psutil.process_iter(["name"]):
+        n = (p.info.get("name") or "").lower()
+        if n in GAMES:
+            if n == "javaw.exe":            # nur Minecraft, nicht jedes Java-Programm
+                try:
+                    if "minecraft" not in " ".join(p.cmdline()).lower():
+                        continue
+                except Exception:
+                    continue
+            found = (GAMES[n], n)
+            if n == "robloxplayerbeta.exe":
+                break
+    if not found:
+        return None
+    game, exe = found
+    detail = None
+    if exe == "robloxplayerbeta.exe":
+        pid = _roblox_place()
+        if pid:
+            detail = _roblox_game_name(pid) or f"Place {pid}"
+    return dict(game=game, detail=detail, exe=exe)

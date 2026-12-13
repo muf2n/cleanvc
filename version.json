@@ -1,10 +1,10 @@
 {
- "version": "3.0.0",
- "notes": "CleanVC 3.0: komplett neues Design, Overlay wie bei Discord (Strg+Shift+O), Tastenkürzel änderbar, neue Handy-Fernbedienung, IP wird versteckt.",
+ "version": "3.1.0",
+ "notes": "Neu: Spiel-Erkennung – CleanVC sieht, welches Spiel läuft (bei Roblox sogar welches Roblox-Spiel) und stellt automatisch auf Roblox um. Dazu: neues Design 3.0, Overlay wie bei Discord, Tastenkürzel.",
  "files": {
-  "core.py": "37817b183e14ab22085b0acdab14eedc58f6ee37047488973b3beb7460b30062",
-  "cleanvc.py": "e0e1611ba7fe9472c288d3711995d9e45102627ac65b2610cfb4e65e44c029c7",
-  "extras.py": "bf76742a9ecad54d7c0044e8cf14623df57a68dbdc53de2eb8e9e1e25a59f9de",
+  "core.py": "1ae1b3f4c0dc80ef5f6cd101f145b3183bcc5ba7ddbdcc691766eeb9f159a482",
+  "cleanvc.py": "f15739804126c9218f81d0049156063ac45030bbf5a176adecaf0bc27483134f",
+  "extras.py": "67769cfc4e90de1b35b41de8e863542df5ce1609c8d1132375402f0d60458c92",
   "requirements.txt": "6cfce14731b676c982eab11bf1c78b0fe12e29a1a74d5c07379d1bba8858ed8e"
  }
 }

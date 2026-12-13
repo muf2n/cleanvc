@@ -522,7 +522,7 @@ class OverlayManager:
                         w.cov.image = img
             else:
                 w.t.config(text="Nichts läuft")
-                w.s.config(text="F9 = Play · F10 = Weiter")
+                w.s.config(text=app._game_text() if app.game else "F9 = Play · F10 = Weiter")
             n, pos = app.player.length, app.player.pos
             w.p.delete("all")
             ww = max(10, w.p.winfo_width())
@@ -650,6 +650,8 @@ class App(tk.Tk):
         self.after(200, self._autostart)
         self.after(3000, lambda: self.check_updates(silent=True))
         self.after(1200, self._lc_apply)
+        if extras is not None:
+            threading.Thread(target=self._game_worker, daemon=True).start()
         if "--min" in sys.argv:
             self.after(300, self.iconify)
         if self.overlay_on.get():
@@ -679,6 +681,8 @@ class App(tk.Tk):
         self.autostart = V.BooleanVar(value=False)
         self.remote_on = V.BooleanVar(value=False)
         self.spot_var = V.StringVar()
+        self.game_detect, self.game_auto = V.BooleanVar(value=True), V.BooleanVar(value=True)
+        self.game = None
         self.boost, self.target = V.IntVar(value=0), V.StringVar(value="roblox")
         self.mic_on, self.duck, self.mon_voice = V.BooleanVar(value=True), V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.vopt, self.lock = V.BooleanVar(value=True), V.BooleanVar(value=True)
@@ -783,6 +787,8 @@ class App(tk.Tk):
         self.remote_on.set(c.get("remote", False))
         self.autostart.set(bool(extras and extras.autostart_enabled()))
         self.overlay_pos = c.get("overlay_pos", None)
+        self.game_detect.set(c.get("game_detect", True))
+        self.game_auto.set(c.get("game_auto", True))
         self._apply_eq()
         self.engine.mon_vol = self.vol_mon.get() / 100
         self.engine.duck_level = self.vol_duck.get() / 100
@@ -793,7 +799,7 @@ class App(tk.Tk):
         cfg = dict(ui3=True, mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
-                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}),
+                   ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), game_auto=self.game_auto.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -1129,6 +1135,9 @@ class App(tk.Tk):
             b.pack(side="left", fill="x", expand=True)
             tbtn[val] = b
         paint_target()
+        self.game_lbl = self.lbl(sb, self._game_text(), 9, bold=True, bg=T["side"], wraplength=200, justify="left",
+                                 fg=T["fg"] if self.game else T["muted"])
+        self.game_lbl.pack(anchor="w", padx=20, pady=(8, 0))
         self.target_hint = self.lbl(sb, "", 8, muted=True, bg=T["side"], wraplength=190, justify="left")
         self.target_hint.pack(anchor="w", padx=20, pady=(2, 0))
         bottom = tk.Frame(sb, bg=T["side"])
@@ -1862,7 +1871,45 @@ class App(tk.Tk):
                     pos=round(pl.song_time(), 1) if pl.data is not None else 0,
                     len=round(pl.t0 + pl.length / SR, 1) if pl.data is not None else 0,
                     mic=bool(self.mic_on.get()), shuffle=bool(self.shuffle.get()), loop=bool(self.loop.get()),
-                    view=self.view or "Alle Songs")
+                    view=self.view or "Alle Songs", game=self._game_text() if self.game else "")
+
+    # ───────────── Spiel-Erkennung ─────────────
+    def _game_worker(self):
+        import time as _t
+        last = "x"
+        while True:
+            g = None
+            if self.game_detect.get():
+                try:
+                    g = extras.detect_game()
+                except Exception:
+                    g = None
+            key = json.dumps(g, sort_keys=True)
+            if key != last:
+                last = key
+                self.hotq.put(("game", g))
+            _t.sleep(5)
+
+    def _game_text(self):
+        g = self.game
+        if not g:
+            return "Kein Spiel erkannt"
+        return f"🎮 {g['game']}" + (f" – {g['detail']}" if g.get("detail") else "")
+
+    def _on_game(self, g):
+        old = self.game
+        self.game = g
+        if hasattr(self, "game_lbl") and self.game_lbl.winfo_exists():
+            self.game_lbl.config(text=self._game_text(), fg=self.T["fg"] if g else self.T["muted"])
+        if g and (not old or old.get("detail") != g.get("detail") or old.get("game") != g.get("game")):
+            self.status_txt.set("Erkannt: " + self._game_text())
+        # Ziel automatisch auf Roblox stellen, sobald Roblox laeuft
+        if g and g["game"] == "Roblox" and self.game_auto.get() and self.target.get() != "roblox":
+            self.target.set("roblox")
+            self._switch_target()
+            self.status_txt.set("🎮 Roblox erkannt – Einstellungen für Roblox geladen")
+            self._build_ui()
+            self.show(self.page)
 
     def toggle_remote(self, quiet=False):
         if extras is None:
@@ -1971,6 +2018,12 @@ class App(tk.Tk):
         self.switch(r, self.overlay_on, lambda: (self.overlay_on.set(not self.overlay_on.get()), self.toggle_overlay())).pack()
         r = self.setting_row(box, "Overlay bearbeiten", "Öffnet den Bearbeiten-Modus (geht auch mit Strg+Shift+O im Spiel).")
         self.btn(r, "✏ Bearbeiten", self.overlay_edit, small=True).pack()
+        r = self.setting_row(box, "🎮 Spiel erkennen", "CleanVC sieht, welches Spiel läuft – bei Roblox sogar welches "
+                             "Roblox-Spiel (z. B. RIVALS). Wird links in der Seitenleiste, im Overlay und auf dem Handy gezeigt.")
+        self.switch(r, self.game_detect, self._save).pack()
+        r = self.setting_row(box, "Automatisch auf Roblox umstellen", "Sobald Roblox läuft, werden deine Roblox-Einstellungen "
+                             "geladen (Jugendschutz, Boost …).")
+        self.switch(r, self.game_auto, self._save).pack()
         r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
                              last=True)
         self.switch(r, self.autostart, self.autostart_changed).pack()
@@ -3883,6 +3936,8 @@ class App(tk.Tk):
                 self.app_sel.set(pick)
             self.app_state.config(text=f"{len(vals)} App(s) gefunden" if vals else
                                   "keine App gefunden – spielt gerade etwas Ton ab?")
+        elif cmd == "game":
+            self._on_game(arg)
         elif cmd == "ov_edit":
             self.overlay_edit()
         elif cmd == "stopsfx":

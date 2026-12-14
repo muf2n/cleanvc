@@ -1324,6 +1324,155 @@ def boards_remove_sound(boards, name, sounds=()):
         while name in items:
             items.remove(name)
 
+
+# ── Spiel-Profile (pro erkanntem Spiel: Playlist, Board, Lautstaerke, Effekt, Modus) ──
+GAME_TARGETS = ("roblox", "discord")
+FX_PRESET_PREFIX = "preset:"
+
+
+def clean_game_profile(p):
+    """Ein Spiel-Profil pruefen. Leere Felder fallen weg (= "nicht aendern")."""
+    if not isinstance(p, dict):
+        return {}
+    out = {}
+    for k in ("playlist", "board", "fx"):
+        v = p.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip()[:80]
+    try:
+        if p.get("volume") is not None and p.get("volume") != "":
+            out["volume"] = int(min(200, max(0, round(float(p["volume"])))))
+    except (TypeError, ValueError):
+        pass
+    if p.get("target") in GAME_TARGETS:
+        out["target"] = p["target"]
+    return out
+
+
+def clean_game_profiles(d, legacy_playlists=None):
+    """cfg "game_profiles" pruefen; alte "game_playlists" ({Spiel: Playlist}) werden uebernommen."""
+    out = {}
+    for game, p in (d.items() if isinstance(d, dict) else ()):
+        game = str(game).strip()
+        cp = clean_game_profile(p)
+        if game and cp:
+            out[game] = cp
+    for game, pl in (legacy_playlists.items() if isinstance(legacy_playlists, dict) else ()):
+        game = str(game).strip()
+        if game and isinstance(pl, str) and pl.strip() and "playlist" not in out.get(game, {}):
+            out.setdefault(game, {})["playlist"] = pl.strip()
+    return out
+
+
+def game_playlists_from_profiles(profiles):
+    """Fuer aeltere Versionen weiter "game_playlists" mitspeichern."""
+    return {g: p["playlist"] for g, p in (profiles or {}).items() if p.get("playlist")}
+
+
+def fx_choice_state(choice, presets=None):
+    """Effekt-Auswahl eines Profils -> Effekt-Zustand (oder None, wenn es den Effekt nicht mehr gibt).
+    "slowed" usw. = fertiger Modus, "preset:Name" = eigenes Preset."""
+    if not choice:
+        return None
+    if choice.startswith(FX_PRESET_PREFIX):
+        st = (presets or {}).get(choice[len(FX_PRESET_PREFIX):])
+        return MusicFX.clean_state(st) if isinstance(st, dict) else None
+    if choice in MusicFX.MODES:
+        fx = MusicFX()
+        fx.mode = choice
+        return fx.get_state()
+    return None
+
+
+def plan_game_profile(profile, *, current_target, guard, playing, max_vol=60,
+                      playlists=(), boards=(), presets=None):
+    """Was beim Erkennen eines Spiels passieren soll (reine Logik, testbar).
+    guard = Roblox-Schutz eingeschaltet. Lautstaerke nie ueber max_vol, wenn danach Roblox-Modus + Schutz.
+    Playlist nur, wenn gerade nichts laeuft. Gibt dict mit den Aenderungen zurueck."""
+    p = clean_game_profile(profile)
+    plan = {}
+    target = p.get("target", current_target)
+    if target != current_target:
+        plan["target"] = target
+    if "volume" in p:
+        v = p["volume"]
+        if guard and target == "roblox" and v > max_vol:
+            v = max_vol
+            plan["capped"] = True
+        plan["volume"] = v
+    if p.get("board") and (p["board"] == ALL_BOARD or p["board"] in boards):
+        plan["board"] = p["board"]
+    st = fx_choice_state(p.get("fx"), presets)
+    if st is not None:
+        plan["fx"] = st
+    if p.get("playlist") and p["playlist"] in playlists and not playing:
+        plan["playlist"] = p["playlist"]
+    return plan
+
+
+# ── Overlay: Einstellungen pro Widget + Layout-Profile ──
+OV_KEYS = ("music", "mic", "sounds", "lyrics")
+OV_SCALE = (80, 150)
+OV_ALPHA = (40, 100)
+
+
+def _hexcolor(c):
+    return c if isinstance(c, str) and len(c) == 7 and c[0] == "#" and \
+        all(ch in "0123456789abcdefABCDEF" for ch in c[1:]) else ""
+
+
+def clean_ov_widget(d, key, default_xy=(40, 40)):
+    """Ein Overlay-Widget: Position, angepinnt, sichtbar, Groesse %, Deckkraft %, Akzentfarbe ("" = Design)."""
+    d = d if isinstance(d, dict) else {}
+
+    def num(k, dflt, lo, hi):
+        try:
+            return int(min(hi, max(lo, round(float(d.get(k, dflt))))))
+        except (TypeError, ValueError):
+            return dflt
+
+    def pos(k, dflt):
+        try:
+            return int(d.get(k, dflt))
+        except (TypeError, ValueError):
+            return int(dflt)
+    return dict(x=pos("x", default_xy[0]), y=pos("y", default_xy[1]),
+                pinned=bool(d.get("pinned", key == "music")), show=bool(d.get("show", True)),
+                scale=num("scale", 100, *OV_SCALE), alpha=num("alpha", 82, *OV_ALPHA),
+                color=_hexcolor(d.get("color")))
+
+
+def clean_ov_widgets(d, defaults=None):
+    """cfg "ov_widgets" -> vollstaendiger Zustand fuer alle Widgets (alte Eintraege bleiben erhalten)."""
+    d = d if isinstance(d, dict) else {}
+    defaults = defaults or {}
+    return {k: clean_ov_widget(d.get(k), k, defaults.get(k, (40, 40))) for k in OV_KEYS}
+
+
+def clean_ov_layouts(d):
+    """cfg "ov_layouts" = {Name: {Widget: Einstellungen}}."""
+    out = {}
+    for name, lay in (d.items() if isinstance(d, dict) else ()):
+        name = str(name).strip()[:40]
+        if name and isinstance(lay, dict):
+            out[name] = {k: clean_ov_widget(lay[k], k) for k in OV_KEYS if isinstance(lay.get(k), dict)}
+    return {n: l for n, l in out.items() if l}
+
+
+def ov_layout_snapshot(state):
+    """Aktuelles Overlay als Layout (Kopie, damit spaeteres Verschieben das Layout nicht aendert)."""
+    return {k: dict(clean_ov_widget(v, k)) for k, v in (state or {}).items() if k in OV_KEYS}
+
+
+def ov_layout_apply(state, layout):
+    """Layout auf den Zustand legen; Widgets, die im Layout fehlen, bleiben wie sie sind."""
+    out = {k: dict(v) for k, v in (state or {}).items()}
+    for k, v in (layout or {}).items():
+        if k in OV_KEYS and isinstance(v, dict):
+            out[k] = clean_ov_widget(v, k, (out.get(k, {}).get("x", 40), out.get(k, {}).get("y", 40)))
+    return out
+
+
 class Player:
     normalize = True      # alle Songs gleich laut
 

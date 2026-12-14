@@ -301,19 +301,26 @@ class OverlayManager:
     def __init__(self, app):
         self.app = app
         self.edit = False
-        st = app.cfg.get("ov_widgets") or {}
-        sw = app.winfo_screenwidth()
-        defaults = {"music": (sw - 380, 40), "mic": (40, 40), "sounds": (40, 260), "lyrics": (sw // 2 - 260, 120)}
-        self.state = {}
-        for k, _ in App.OV_WIDGETS:
-            d = st.get(k, {})
-            x, y = defaults[k]
-            self.state[k] = dict(x=d.get("x", x), y=d.get("y", y), pinned=d.get("pinned", k == "music"),
-                                 show=d.get("show", True))
+        # Position, 📌, sichtbar + (neu) Groesse/Deckkraft/Farbe pro Widget – alte Eintraege bleiben erhalten
+        self.state = core.clean_ov_widgets(app.cfg.get("ov_widgets"), app.ov_defaults())
         self.wins = {}
         self.dim = None
         self.bar = None
+        self.pop = None          # kleines Einstellungs-Fenster (⚙) im Bearbeiten-Modus
+        self._sc = 1.0           # Skalierung des Widgets, das gerade gebaut wird
         self.build()
+
+    # ---------- Look pro Widget ----------
+    def s(self, n):
+        """Groesse n mal Skalierung des aktuellen Widgets."""
+        return max(1, int(round(n * self._sc)))
+
+    def acc(self, key):
+        return self.state[key].get("color") or self.app.T["acc"]
+
+    def alpha(self, key):
+        a = self.state[key].get("alpha", 82) / 100
+        return max(a, 0.7) if self.edit else a
 
     def save(self):
         for k, w in self.wins.items():
@@ -326,7 +333,7 @@ class OverlayManager:
 
     def close(self):
         self.save()
-        for w in list(self.wins.values()) + [self.dim, self.bar]:
+        for w in list(self.wins.values()) + [self.dim, self.bar, self.pop, getattr(self, "ask", None)]:
             try:
                 if w is not None:
                     w.destroy()
@@ -351,18 +358,21 @@ class OverlayManager:
 
     def _make(self, key, title):
         app, T = self.app, self.app.T
+        st = self.state[key]
+        self._sc = st.get("scale", 100) / 100
         w = tk.Toplevel(app)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
-        w.configure(bg=T["acc"] if self.edit else self.BG)
+        w.configure(bg=self.acc(key) if self.edit else self.BG)
         try:
-            w.attributes("-alpha", 0.96 if self.edit else 0.82)
+            w.attributes("-alpha", self.alpha(key))     # Transparenz VOR _win_style setzen (Klick-Durchlass)
         except tk.TclError:
             pass
-        st = self.state[key]
         w.geometry(f"+{st['x']}+{st['y']}")
+        w._sc = self._sc
+        w._acc = self.acc(key)
         # im Bearbeiten-Modus: Rahmen in Akzentfarbe (wie Discords gestrichelter Rahmen) + Kopfzeile
-        body = tk.Frame(w, bg=self.BG, padx=12, pady=10)
+        body = tk.Frame(w, bg=self.BG, padx=self.s(12), pady=self.s(10))
         body.pack(padx=2 if self.edit else 0, pady=2 if self.edit else 0)
         if self.edit:
             head = tk.Frame(body, bg=self.BG)
@@ -375,7 +385,10 @@ class OverlayManager:
             hide = tk.Label(head, text="✕", bg="#2a2d3a", fg="#ffffff", font=(FONT, 9), padx=6, cursor="hand2")
             hide.pack(side="right")
             hide.bind("<Button-1>", lambda e, k=key: self.toggle_show(k))
-            for wd in (head,) + tuple(x for x in head.winfo_children() if x not in (pin, hide)):
+            gear = tk.Label(head, text="⚙", bg="#2a2d3a", fg="#ffffff", font=(FONT, 9), padx=6, cursor="hand2")
+            gear.pack(side="right", padx=(0, 4))
+            gear.bind("<Button-1>", lambda e, k=key: self.open_settings(k))
+            for wd in (head,) + tuple(x for x in head.winfo_children() if x not in (pin, hide, gear)):
                 self._draggable(w, wd, key)
         content = tk.Frame(body, bg=self.BG)
         content.pack(fill="both")
@@ -398,7 +411,7 @@ class OverlayManager:
         widget.bind("<B1-Motion>", drag, add="+")
 
     def _lbl(self, parent, text="", size=9, bold=False, fg="#ffffff", **kw):
-        return tk.Label(parent, text=text, bg=self.BG, fg=fg, font=(FONT, size, "bold" if bold else "normal"), **kw)
+        return tk.Label(parent, text=text, bg=self.BG, fg=fg, font=(FONT, self.s(size), "bold" if bold else "normal"), **kw)
 
     # ---------- Widgets ----------
     def _w_music(self, w, f):
@@ -408,16 +421,16 @@ class OverlayManager:
         w.cov = tk.Label(top, bg=self.BG)
         w.cov.pack(side="left")
         tx = tk.Frame(top, bg=self.BG)
-        tx.pack(side="left", padx=10)
+        tx.pack(side="left", padx=self.s(10))
         w.t = self._lbl(tx, "", 10, True, width=26, anchor="w")
         w.t.pack(anchor="w")
         w.s = self._lbl(tx, "", 8, fg="#8d93b5", anchor="w")
         w.s.pack(anchor="w")
-        w.p = tk.Canvas(f, height=5, width=300, bg=self.BG, highlightthickness=0)
-        w.p.pack(fill="x", pady=(8, 2))
+        w.p = tk.Canvas(f, height=self.s(5), width=self.s(300), bg=self.BG, highlightthickness=0)
+        w.p.pack(fill="x", pady=(self.s(8), 2))
         w.vz = None
         if app.ov_viz.get():
-            w.vz = tk.Canvas(f, height=22, width=300, bg=self.BG, highlightthickness=0)
+            w.vz = tk.Canvas(f, height=self.s(22), width=self.s(300), bg=self.BG, highlightthickness=0)
             w.vz.pack(fill="x", pady=(4, 0))
             w.bars = np.zeros(28)
         if self.edit:
@@ -425,15 +438,16 @@ class OverlayManager:
             ctl.pack(pady=(4, 0))
             for txt, cmd in [("⏮", app.prev_track), ("⏯", app.play_pause), ("⏭", lambda: app.next_track(False)),
                              ("■", app.engine.sfx.stop)]:
-                b = tk.Label(ctl, text=txt, bg="#22263a", fg="#ffffff", font=(FONT, 12), padx=12, cursor="hand2")
+                b = tk.Label(ctl, text=txt, bg="#22263a", fg="#ffffff", font=(FONT, self.s(12)), padx=self.s(12),
+                             cursor="hand2")
                 b.pack(side="left", padx=3)
                 b.bind("<Button-1>", lambda e, c=cmd: c())
 
     def _w_mic(self, w, f):
         w.m = self._lbl(f, "", 11, True)
         w.m.pack(anchor="w")
-        w.lv = tk.Canvas(f, height=6, width=180, bg=self.BG, highlightthickness=0)
-        w.lv.pack(fill="x", pady=(6, 0))
+        w.lv = tk.Canvas(f, height=self.s(6), width=self.s(180), bg=self.BG, highlightthickness=0)
+        w.lv.pack(fill="x", pady=(self.s(6), 0))
         w.cz = self._lbl(f, "", 8, fg="#8d93b5")
         w.cz.pack(anchor="w", pady=(4, 0))
 
@@ -446,16 +460,16 @@ class OverlayManager:
         for i, s in enumerate(snds):
             k = s.get("key")
             txt = s["name"][:14] + (f"  ⌨{k}" if k else "")
-            b = tk.Label(f, text=txt, bg=tile_color(s["name"]), fg="#ffffff", font=(FONT, 8, "bold"),
-                         width=17, pady=6, cursor="hand2")
+            b = tk.Label(f, text=txt, bg=tile_color(s["name"]), fg="#ffffff", font=(FONT, self.s(8), "bold"),
+                         width=17, pady=self.s(6), cursor="hand2")
             b.grid(row=i // 2, column=i % 2, padx=3, pady=3)
             b.bind("<Button-1>", lambda e, n=i: app.play_sound(n))
 
     def _w_lyrics(self, w, f):
-        w.l1 = self._lbl(f, "", 14, True, fg=self.app.T["acc2"] if "acc2" in self.app.T else "#22d3ee",
-                         wraplength=500, justify="center")
+        col = self.state["lyrics"].get("color") or (self.app.T["acc2"] if "acc2" in self.app.T else "#22d3ee")
+        w.l1 = self._lbl(f, "", 14, True, fg=col, wraplength=self.s(500), justify="center")
         w.l1.pack()
-        w.l2 = self._lbl(f, "", 10, fg="#c8c9d6", wraplength=500, justify="center")
+        w.l2 = self._lbl(f, "", 10, fg="#c8c9d6", wraplength=self.s(500), justify="center")
         w.l2.pack()
         w.lines, w.path = None, None
 
@@ -464,13 +478,14 @@ class OverlayManager:
         self.save()
         self.edit = on
         app, T = self.app, self.app.T
-        for x in (self.dim, self.bar):
+        pop_key = getattr(self.pop, "_key", None) if on else None
+        for x in (self.dim, self.bar, self.pop) + (() if on else (getattr(self, "ask", None),)):
             try:
                 if x is not None:
                     x.destroy()
             except tk.TclError:
                 pass
-        self.dim = self.bar = None
+        self.dim = self.bar = self.pop = None
         if on:
             # Bildschirm abdunkeln wie bei Discord
             d = tk.Toplevel(app)
@@ -498,6 +513,11 @@ class OverlayManager:
                               padx=10, pady=4, cursor="hand2")
                 lb.pack(side="left", padx=3)
                 lb.bind("<Button-1>", lambda e, kk=k: self.toggle_show(kk))
+            for txt, cmd in (("💾 Layout speichern", self.ask_save_layout), ("📂 Layout laden", self.layout_menu)):
+                lb = tk.Label(fr, text=txt, bg="#2a2d3a", fg="#ffffff", font=(FONT, 9, "bold"), padx=10, pady=4,
+                              cursor="hand2")
+                lb.pack(side="left", padx=(8 if txt.startswith("💾") else 3, 0))
+                lb.bind("<Button-1>", lambda e, c=cmd: c(e))
             done = tk.Label(fr, text="✔ Fertig", bg="#2fd27a", fg="#04210f", font=(FONT, 9, "bold"), padx=12, pady=4,
                             cursor="hand2")
             done.pack(side="left", padx=(12, 0))
@@ -510,6 +530,8 @@ class OverlayManager:
         self.build()
         if on and self.bar:
             self.bar.lift()
+        if pop_key and self.state[pop_key]["show"]:
+            self.open_settings(pop_key)
 
     def toggle_pin(self, k):
         self.state[k]["pinned"] = not self.state[k]["pinned"]
@@ -518,6 +540,147 @@ class OverlayManager:
     def toggle_show(self, k):
         self.state[k]["show"] = not self.state[k]["show"]
         self.set_edit(self.edit)
+
+    # ---------- ⚙ Einstellungen pro Widget (im Bearbeiten-Modus) ----------
+    COLORS = ["", "#22d3ee", "#2fd27a", "#ff5a5f", "#f5a524", "#a855f7", "#ff6ad5", "#ffffff"]
+
+    def replace_state(self, new):
+        """Neuen Zustand uebernehmen (z. B. Layout geladen), ohne alte Fensterpositionen zurueckzuschreiben."""
+        for w in self.wins.values():
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        self.wins = {}
+        self.state = {k: dict(v) for k, v in new.items()}
+        self.set_edit(self.edit)
+
+    def change(self, key, field, value):
+        self.state[key][field] = value
+        self.set_edit(self.edit)
+
+    def open_settings(self, key):
+        """Kleines Fenster neben dem Widget: Groesse, Transparenz, Farbe, ausblenden."""
+        try:
+            if self.pop is not None:
+                self.pop.destroy()
+        except tk.TclError:
+            pass
+        st, app = self.state[key], self.app
+        p = tk.Toplevel(app)
+        p.overrideredirect(True)
+        p.attributes("-topmost", True)
+        p.configure(bg=self.acc(key))
+        p._key = key
+        self.pop = p
+        fr = tk.Frame(p, bg=self.BG, padx=12, pady=10)
+        fr.pack(padx=2, pady=2)
+        head = tk.Frame(fr, bg=self.BG)
+        head.pack(fill="x", pady=(0, 6))
+        title = dict(App.OV_WIDGETS)[key]
+        tk.Label(head, text="⚙ " + title, bg=self.BG, fg="#ffffff", font=(FONT, 10, "bold")).pack(side="left")
+        x = tk.Label(head, text="✕", bg="#2a2d3a", fg="#ffffff", font=(FONT, 9), padx=6, cursor="hand2")
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: (p.destroy(), setattr(self, "pop", None)))
+
+        def stepper(label, field, lo, hi, step):
+            r = tk.Frame(fr, bg=self.BG)
+            r.pack(fill="x", pady=3)
+            tk.Label(r, text=label, bg=self.BG, fg="#c8c9d6", font=(FONT, 9), width=12, anchor="w").pack(side="left")
+            for txt, d in (("−", -step), ("+", step)):
+                b = tk.Label(r, text=txt, bg="#2a2d3a", fg="#ffffff", font=(FONT, 10, "bold"), width=3, cursor="hand2")
+                b.bind("<Button-1>", lambda e, d=d: self.change(key, field, min(hi, max(lo, st[field] + d))))
+                if d < 0:
+                    b.pack(side="left")
+                    tk.Label(r, text=f"{st[field]} %", bg=self.BG, fg="#ffffff", font=(FONT, 9, "bold"),
+                             width=6).pack(side="left")
+                else:
+                    b.pack(side="left")
+        stepper("Größe", "scale", *core.OV_SCALE, 10)
+        stepper("Deckkraft", "alpha", *core.OV_ALPHA, 10)
+        r = tk.Frame(fr, bg=self.BG)
+        r.pack(fill="x", pady=(5, 3))
+        tk.Label(r, text="Farbe", bg=self.BG, fg="#c8c9d6", font=(FONT, 9), width=12, anchor="w").pack(side="left")
+        for c in self.COLORS:
+            sel = (st.get("color") or "") == c
+            chip = tk.Label(r, text="✔" if sel else ("A" if not c else " "), bg=c or app.T["acc"],
+                            fg="#000000" if _lum(c or app.T["acc"]) > 140 else "#ffffff",
+                            font=(FONT, 8, "bold"), width=2, cursor="hand2",
+                            relief="solid" if sel else "flat", bd=1)
+            chip.pack(side="left", padx=1)
+            chip.bind("<Button-1>", lambda e, c=c: self.change(key, "color", c))
+        tk.Label(fr, text="A = Farbe aus dem Design", bg=self.BG, fg="#8d93b5", font=(FONT, 7)).pack(anchor="w")
+        hide = tk.Label(fr, text="👁 Ausblenden", bg="#2a2d3a", fg="#ffffff", font=(FONT, 9), padx=8, pady=3,
+                        cursor="hand2")
+        hide.pack(anchor="w", pady=(6, 0))
+        hide.bind("<Button-1>", lambda e: self.toggle_show(key))
+        p.update_idletasks()
+        sw, sh = app.winfo_screenwidth(), app.winfo_screenheight()
+        w = self.wins.get(key)
+        if w is not None and w.winfo_exists():
+            px = w.winfo_x() + w.winfo_width() + 8
+            if px + p.winfo_reqwidth() > sw:
+                px = max(0, w.winfo_x() - p.winfo_reqwidth() - 8)
+            py = min(max(0, w.winfo_y()), max(0, sh - p.winfo_reqheight()))
+        else:
+            px, py = (sw - p.winfo_reqwidth()) // 2, 90
+        p.geometry(f"+{px}+{py}")
+        p.lift()
+
+    # ---------- Layout-Profile ----------
+    def ask_save_layout(self, e=None):
+        """Namen fuer das Layout abfragen (Fenster bleibt ueber dem abgedunkelten Bildschirm)."""
+        app, T = self.app, self.app.T
+        try:
+            if getattr(self, "ask", None) is not None:
+                self.ask.destroy()
+        except tk.TclError:
+            pass
+        d = tk.Toplevel(app, bg="#161616")
+        self.ask = d
+        d.title("Layout speichern")
+        d.attributes("-topmost", True)
+        d.resizable(False, False)
+        fr = tk.Frame(d, bg="#161616", padx=16, pady=12)
+        fr.pack()
+        tk.Label(fr, text="Name für dieses Layout (z. B. „Roblox“ oder „Stream“):", bg="#161616", fg="#ffffff",
+                 font=(FONT, 9)).pack(anchor="w")
+        var = tk.StringVar(value=app.cfg.get("ov_layout_last", ""))
+        ent = tk.Entry(fr, textvariable=var, width=30, bg="#22263a", fg="#ffffff", insertbackground="#ffffff",
+                       relief="flat", font=(FONT, 10))
+        ent.pack(fill="x", ipady=4, pady=(6, 8))
+
+        def ok(*a):
+            n = var.get().strip()[:40]
+            if n:
+                app.ov_save_layout(n)
+            d.destroy()
+        bf = tk.Frame(fr, bg="#161616")
+        bf.pack(fill="x")
+        b = tk.Label(bf, text="💾 Speichern", bg=T["acc"], fg=T["acc_fg"], font=(FONT, 9, "bold"), padx=10, pady=3,
+                     cursor="hand2")
+        b.pack(side="right")
+        b.bind("<Button-1>", ok)
+        c = tk.Label(bf, text="Abbrechen", bg="#2a2d3a", fg="#ffffff", font=(FONT, 9), padx=10, pady=3, cursor="hand2")
+        c.pack(side="right", padx=(0, 6))
+        c.bind("<Button-1>", lambda e: d.destroy())
+        ent.bind("<Return>", ok)
+        ent.bind("<Escape>", lambda e: d.destroy())
+        d.update_idletasks()
+        d.geometry(f"+{(app.winfo_screenwidth() - d.winfo_reqwidth()) // 2}+80")
+        d.lift()
+        ent.focus_force()
+
+    def layout_menu(self, e=None):
+        app = self.app
+        m = tk.Menu(app, tearoff=0)
+        lays = app.cfg.get("ov_layouts") or {}
+        if not lays:
+            m.add_command(label="  Noch keine Layouts – erst „💾 Layout speichern“", state="disabled")
+        for n in sorted(lays, key=str.lower):
+            m.add_command(label="  " + n, command=lambda n=n: app.ov_load_layout(n))
+        x, y = (e.x_root, e.y_root) if e is not None else (app.winfo_pointerx(), app.winfo_pointery())
+        m.tk_popup(x, y)
 
     # ---------- laufend aktualisieren ----------
     def _viz(self, w, T):
@@ -535,11 +698,11 @@ class OverlayManager:
         w.bars = np.maximum(lv, w.bars * 0.72)
         cv = w.vz
         cv.delete("all")
-        ww, hh = max(40, cv.winfo_width()), 22
+        ww, hh = max(40, cv.winfo_width()), int(22 * getattr(w, "_sc", 1))
         bw = ww / nb
         for i, v in enumerate(w.bars):
             h = max(2, v * hh)
-            cv.create_rectangle(i * bw + 1, hh - h, (i + 1) * bw - 2, hh, fill=T["acc"], outline="")
+            cv.create_rectangle(i * bw + 1, hh - h, (i + 1) * bw - 2, hh, fill=getattr(w, "_acc", T["acc"]), outline="")
 
     def tick(self):
         app, T = self.app, self.app.T
@@ -552,7 +715,7 @@ class OverlayManager:
                 w.s.config(text=("▶ läuft" if app.player.playing else "⏸ pausiert") + (f" · {app.view}" if app.view else ""))
                 if getattr(w, "_cp", None) != p:
                     w._cp = p
-                    img = app.cover_img(p, 44, nm)
+                    img = app.cover_img(p, int(44 * getattr(w, "_sc", 1)), nm)
                     if img:
                         w.cov.config(image=img)
                         w.cov.image = img
@@ -564,7 +727,8 @@ class OverlayManager:
             ww = max(10, w.p.winfo_width())
             w.p.create_line(3, 3, ww - 3, 3, fill="#2a2d3a", width=4, capstyle="round")
             if n:
-                w.p.create_line(3, 3, 3 + (ww - 6) * min(1, pos / n), 3, fill=T["acc"], width=4, capstyle="round")
+                w.p.create_line(3, 3, 3 + (ww - 6) * min(1, pos / n), 3, fill=getattr(w, "_acc", T["acc"]), width=4,
+                                capstyle="round")
             if getattr(w, "vz", None) is not None:
                 self._viz(w, T)
         w = self.wins.get("mic")
@@ -577,7 +741,8 @@ class OverlayManager:
             w.lv.delete("all")
             ww = max(10, w.lv.winfo_width())
             w.lv.create_line(3, 3, ww - 3, 3, fill="#2a2d3a", width=5, capstyle="round")
-            w.lv.create_line(3, 3, 3 + (ww - 6) * lvl, 3, fill="#2fd27a", width=5, capstyle="round")
+            w.lv.create_line(3, 3, 3 + (ww - 6) * lvl, 3, fill=self.state["mic"].get("color") or "#2fd27a", width=5,
+                             capstyle="round")
             w.cz.config(text="🧼 Live-Zensur an" if e.mic_lc.enabled else "")
         w = self.wins.get("lyrics")
         if w is not None and w.winfo_exists():
@@ -856,6 +1021,10 @@ class App(tk.Tk):
         self.overlay_pos = c.get("overlay_pos", None)
         self.game_detect.set(c.get("game_detect", True))
         self.game_auto.set(c.get("game_auto", True))
+        # 🎮 Spiel-Profile (alte "Playlist pro Spiel" einmalig uebernehmen) + 🖼 Overlay-Layouts
+        c["game_profiles"] = core.clean_game_profiles(c.get("game_profiles"),
+                                                      None if "game_profiles" in c else c.get("game_playlists"))
+        c["ov_layouts"] = core.clean_ov_layouts(c.get("ov_layouts"))
         if isinstance(c.get("fx_state"), dict):          # neue, kombinierbare Effekte
             self.player.fx.set_state(c["fx_state"])
         else:                                           # alte Konfiguration: nur ein Modus-String
@@ -900,7 +1069,9 @@ class App(tk.Tk):
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
                    music_fx=self.player.fx.mode, fx_state=self.player.fx.get_state(),
                    fx_presets=getattr(self, "fx_presets", {}), sound_boards=getattr(self, "sound_boards", {}),
-                   sb_board=getattr(self, "sb_board", core.ALL_BOARD), game_playlists=self.cfg.get("game_playlists", {}),
+                   sb_board=getattr(self, "sb_board", core.ALL_BOARD), game_playlists=core.game_playlists_from_profiles(self.cfg.get("game_profiles", {})),
+                   game_profiles=self.cfg.get("game_profiles", {}), ov_layouts=self.cfg.get("ov_layouts", {}),
+                   ov_layout_last=self.cfg.get("ov_layout_last", ""),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
                    join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
@@ -2496,6 +2667,144 @@ class App(tk.Tk):
         if getattr(self, "ovm", None):
             self.ovm.tick()
 
+    # ── 🖼 Overlay-Editor: Look pro Widget + Layout-Profile ──
+    def ov_defaults(self):
+        sw = self.winfo_screenwidth()
+        return {"music": (sw - 380, 40), "mic": (40, 40), "sounds": (40, 260), "lyrics": (sw // 2 - 260, 120)}
+
+    def _ov_state(self):
+        """Zustand aller Overlay-Widgets – vom offenen Overlay oder aus der Konfiguration."""
+        if getattr(self, "ovm", None):
+            return self.ovm.state
+        st = core.clean_ov_widgets(self.cfg.get("ov_widgets"), self.ov_defaults())
+        self.cfg["ov_widgets"] = st
+        return st
+
+    def ov_set(self, key, field, value, later=False):
+        """Eine Einstellung eines Widgets aendern (Groesse/Deckkraft/Farbe/sichtbar)."""
+        st = self._ov_state()
+        st[key][field] = value
+        self.cfg["ov_widgets"] = st
+
+        def apply():
+            self._ov_job = None
+            if getattr(self, "ovm", None):
+                self.ovm.set_edit(self.ovm.edit)       # neu aufbauen (speichert auch)
+            else:
+                self._save()
+        if getattr(self, "_ov_job", None):
+            self.after_cancel(self._ov_job)
+            self._ov_job = None
+        if later:                                     # Regler: erst anwenden, wenn man kurz loslaesst
+            self._ov_job = self.after(300, apply)
+        else:
+            apply()
+
+    def ov_save_layout(self, name):
+        name = str(name).strip()[:40]
+        if not name:
+            return False
+        if getattr(self, "ovm", None):
+            self.ovm.save()                            # aktuelle Fensterpositionen holen
+        lays = self.cfg.setdefault("ov_layouts", {})
+        lays[name] = core.ov_layout_snapshot(self._ov_state())
+        self.cfg["ov_layout_last"] = name
+        self._save()
+        self.status_txt.set(f"🖼 Overlay-Layout gespeichert: {name}")
+        self._refresh_ov_layouts()
+        return True
+
+    def ov_load_layout(self, name):
+        lay = (self.cfg.get("ov_layouts") or {}).get(name)
+        if not lay:
+            return False
+        new = core.ov_layout_apply(self._ov_state(), lay)
+        self.cfg["ov_widgets"] = new
+        self.cfg["ov_layout_last"] = name
+        if getattr(self, "ovm", None):
+            self.ovm.replace_state(new)
+        else:
+            self._save()
+        self.status_txt.set(f"🖼 Overlay-Layout geladen: {name}")
+        if getattr(self, "ov_ed_box", None) and self.ov_ed_box.winfo_exists():
+            self._rebuild_keep("extra")
+        return True
+
+    def ov_delete_layout(self, name):
+        lays = self.cfg.get("ov_layouts") or {}
+        if name in lays and messagebox.askyesno(APP, f"Overlay-Layout „{name}“ löschen?"):
+            del lays[name]
+            self._save()
+            self._refresh_ov_layouts()
+
+    def _refresh_ov_layouts(self):
+        cb = getattr(self, "ov_lay_cb", None)
+        if cb is not None and cb.winfo_exists():
+            names = sorted(self.cfg.get("ov_layouts") or {}, key=str.lower)
+            cb.config(values=names)
+            if self.ov_lay_var.get() not in names:
+                self.ov_lay_var.set(self.cfg.get("ov_layout_last") if self.cfg.get("ov_layout_last") in names
+                                    else (names[0] if names else ""))
+
+    def _ov_pick_color(self, key, chip):
+        cur = self._ov_state()[key].get("color") or self.T["acc"]
+        col = colorchooser.askcolor(color=cur, title="Farbe für das Widget", parent=self)[1]
+        if col:
+            self.ov_set(key, "color", col)
+            chip.config(bg=col)
+
+    def _set_overlay_editor(self, col):
+        """Karte „🖼 Overlay-Editor“ (Extras-Tab)."""
+        T = self.T
+        st = self._ov_state()
+        box = self.section(col, "🖼 Overlay-Editor")
+        self.ov_ed_box = box
+        self.lbl(box, "Für jedes Overlay-Widget: Größe, Deckkraft (weniger = durchsichtiger), Farbe und ob es zu sehen ist. "
+                 "Geht auch direkt im Spiel: F6 drücken und beim Widget auf ⚙ klicken.", 8, muted=True, bg=T["panel"],
+                 wraplength=660, justify="left").pack(anchor="w", padx=18, pady=(12, 0))
+        for key, title in self.OV_WIDGETS:
+            d = st[key]
+            r = self.setting_row(box, title, None)
+            scale = tk.DoubleVar(value=d["scale"])
+            alpha = tk.DoubleVar(value=d["alpha"])
+            top = tk.Frame(r, bg=T["panel"])
+            top.pack(anchor="e")
+            self.lbl(top, "Größe", 8, muted=True, bg=T["panel"]).pack(side="left", padx=(0, 4))
+            self.mini_slider(top, scale, lambda v, k=key: self.ov_set(k, "scale", int(round(v)), later=True),
+                             maxv=core.OV_SCALE[1], minv=core.OV_SCALE[0], length=110).pack(side="left", padx=(0, 10))
+            self.lbl(top, "Deckkraft", 8, muted=True, bg=T["panel"]).pack(side="left", padx=(0, 4))
+            self.mini_slider(top, alpha, lambda v, k=key: self.ov_set(k, "alpha", int(round(v)), later=True),
+                             maxv=core.OV_ALPHA[1], minv=core.OV_ALPHA[0], length=110).pack(side="left")
+            bot = tk.Frame(r, bg=T["panel"])
+            bot.pack(anchor="e", pady=(6, 0))
+            self.lbl(bot, "Farbe", 8, muted=True, bg=T["panel"]).pack(side="left", padx=(0, 4))
+            chip = tk.Label(bot, text="  ", bg=d["color"] or T["acc"], width=3, cursor="hand2", relief="flat")
+            chip.pack(side="left")
+            chip.bind("<Button-1>", lambda e, k=key, c=chip: self._ov_pick_color(k, c))
+            self.btn(bot, "↺ Design", lambda k=key, c=chip: (self.ov_set(k, "color", ""), c.config(bg=self.T["acc"])),
+                     small=True).pack(side="left", padx=(6, 16))
+            self.lbl(bot, "Sichtbar", 8, muted=True, bg=T["panel"]).pack(side="left", padx=(0, 6))
+            show = tk.BooleanVar(value=d["show"])
+            self.switch(bot, show, lambda k=key, v=show: self.ov_set(k, "show", bool(v.get()))).pack(side="left")
+        r = self.setting_row(box, "💾 Layout-Profile", "Speichert Positionen und Einstellungen aller Widgets unter einem "
+                             "Namen – z. B. eins für Roblox und eins für Fortnite. Im F6-Modus: „💾 Layout speichern“.",
+                             last=True)
+        self.ov_lay_var = tk.StringVar()
+        self.ov_lay_cb = ttk.Combobox(r, textvariable=self.ov_lay_var, state="readonly", width=16)
+        self.ov_lay_cb.pack(side="left", padx=(0, 6))
+        self.btn(r, "Laden", lambda: self.ov_lay_var.get() and self.ov_load_layout(self.ov_lay_var.get()),
+                 small=True).pack(side="left", padx=(0, 4))
+
+        def save_new():
+            n = simpledialog.askstring(APP, "Name für das Overlay-Layout:", parent=self,
+                                       initialvalue=self.ov_lay_var.get() or "Mein Layout")
+            if n and n.strip():
+                self.ov_save_layout(n)
+        self.btn(r, "💾 Speichern …", save_new, small=True).pack(side="left", padx=(0, 4))
+        self.btn(r, "🗑", lambda: self.ov_lay_var.get() and self.ov_delete_layout(self.ov_lay_var.get()),
+                 small=True).pack(side="left")
+        self._refresh_ov_layouts()
+
     # ───────────── Handy-Fernbedienung ─────────────
     def _remote_vis(self):
         vis = self._visible()
@@ -2590,14 +2899,15 @@ class App(tk.Tk):
         self.game = g
         if hasattr(self, "game_lbl") and self.game_lbl.winfo_exists():
             self.game_lbl.config(text=self._game_text(), fg=self.T["fg"] if g else self.T["muted"])
+        prof = self.game_profiles().get(self._game_text()) if g else None
         if g and (not old or old.get("detail") != g.get("detail") or old.get("game") != g.get("game")):
             self.status_txt.set("Erkannt: " + self._game_text())
-            pl = self.cfg.get("game_playlists", {}).get(self._game_text())
-            if pl and not self.player.playing and self.play_playlist_by_name(pl):
-                self.status_txt.set(f"🎶 {self._game_text()} erkannt – spiele „{pl}“")
-        self._refresh_game_playlist()
-        # Ziel automatisch auf Roblox stellen, sobald Roblox laeuft
-        if g and g["game"] == "Roblox" and self.game_auto.get() and self.target.get() != "roblox":
+            if prof:
+                self.apply_game_profile(self._game_text(), auto=True)     # 🎮 Spiel-Profil laden
+        self._refresh_game_profiles()
+        # Ziel automatisch auf Roblox stellen, sobald Roblox laeuft (ausser das Spiel-Profil sagt etwas anderes)
+        if g and g["game"] == "Roblox" and self.game_auto.get() and self.target.get() != "roblox" \
+                and not (prof or {}).get("target"):
             self.target.set("roblox")
             self._switch_target()
             self.status_txt.set("🎮 Roblox erkannt – Einstellungen für Roblox geladen")
@@ -2641,26 +2951,242 @@ class App(tk.Tk):
         self._save()
         self.status_txt.set("🛡 Roblox-Regeln " + ("an" if core.ROBLOX_RULES else "aus"))
 
-    # ── Playlist pro Spiel ──
-    def _refresh_game_playlist(self):
-        if not getattr(self, "gp_combo", None) or not self.gp_combo.winfo_exists():
-            return
-        key = self._game_text() if self.game else ""
-        self.gp_lbl.config(text=(key[:28] + " →") if key else "kein Spiel erkannt")
-        self.gp_combo.config(values=["(keine)"] + list(self.playlists), state="readonly" if key else "disabled")
-        self.gp_var.set(self.cfg.get("game_playlists", {}).get(key, "(keine)") if key else "")
+    # ── 🎮 Spiel-Profile (pro Spiel: Playlist, Board, Lautstaerke, Effekt, Modus) ──
+    GP_KEEP = "(nicht ändern)"
 
-    def _set_game_playlist(self):
+    def game_profiles(self):
+        return self.cfg.setdefault("game_profiles", {})
+
+    def _fx_choices(self):
+        """[(Anzeige, Wert)] fuer die Effekt-Auswahl im Profil."""
+        out = [(n, k) for k, n in core.MusicFX.MODES.items()]
+        out += [("⭐ " + n, core.FX_PRESET_PREFIX + n) for n in sorted(getattr(self, "fx_presets", {}), key=str.lower)]
+        return out
+
+    def _fx_current_choice(self):
+        fx = self.player.fx
+        if fx.mode in core.MusicFX.MODES:
+            return fx.mode
+        cur = fx.get_state()
+        for n, st in getattr(self, "fx_presets", {}).items():
+            if st == cur:
+                return core.FX_PRESET_PREFIX + n
+        return None
+
+    def _gp_describe(self, p):
+        bits = []
+        if p.get("playlist"):
+            bits.append("🎶 " + p["playlist"])
+        if p.get("board"):
+            bits.append("🔊 " + p["board"])
+        if "volume" in p:
+            bits.append(f"🔈 {p['volume']} %")
+        if p.get("fx"):
+            fx = p["fx"]
+            bits.append("✨ " + (fx[len(core.FX_PRESET_PREFIX):] if fx.startswith(core.FX_PRESET_PREFIX)
+                                 else core.MusicFX.MODES.get(fx, fx)))
+        if p.get("target"):
+            bits.append("🎯 " + ("Roblox" if p["target"] == "roblox" else "Discord"))
+        return "  ·  ".join(bits) or "ändert nichts"
+
+    def apply_game_profile(self, key, auto=False):
+        """Profil eines Spiels anwenden. Lautstaerke nie ueber den Roblox-Schutz,
+        Playlist nur, wenn gerade nichts laeuft. True = es gab ein Profil."""
+        prof = self.game_profiles().get(key)
+        if not prof:
+            return False
+        plan = core.plan_game_profile(
+            prof, current_target=self.target.get(), guard=bool(self.rbx_guard.get()),
+            playing=bool(self.player.playing), max_vol=self.RBX_MAX_VOL, playlists=list(self.playlists),
+            boards=list(self.sound_boards), presets=getattr(self, "fx_presets", {}))
+        notes = []
+        if "target" in plan:
+            self.target.set(plan["target"])
+            self._switch_target()
+            notes.append("Roblox-Modus" if plan["target"] == "roblox" else "Discord-Modus")
+        if "volume" in plan:
+            self.vol_music.set(plan["volume"])
+            self.player.volume = plan["volume"] / 100
+            self._apply_guard()                          # doppelt sicher: Roblox-Schutz gewinnt immer
+            notes.append(f"Lautstärke {int(self.vol_music.get())} %" + (" (🛡 begrenzt)" if plan.get("capped") else ""))
+        if "board" in plan:
+            self.sb_board = plan["board"]
+            self._render_sounds()
+            notes.append("Board „" + plan["board"] + "“")
+        if "fx" in plan:
+            self.player.fx.set_state(plan["fx"])
+            self._fx_changed()
+            notes.append("Effekt " + self.player.fx.describe())
+        if "playlist" in plan and self.play_playlist_by_name(plan["playlist"]):
+            notes.append("spiele „" + plan["playlist"] + "“")
+        self._save()
+        if "target" in plan:
+            self._build_ui()
+            self.show(self.page)
+        self.status_txt.set(("🎮 " if auto else "✔ ") + "Profil " + key.replace("🎮 ", "") + ": " +
+                            (", ".join(notes) if notes else "nichts zu ändern"))
+        return True
+
+    def _refresh_game_profiles(self):
+        """Karte „Spiel-Profile“ in Extras auffrischen (falls sichtbar)."""
+        box = getattr(self, "gp_list", None)
+        if not box or not box.winfo_exists():
+            return
+        T = self.T
+        if getattr(self, "gp_now", None) and self.gp_now.winfo_exists():
+            key = self._game_text() if self.game else ""
+            has = key in self.game_profiles()
+            self.gp_now.config(text=(key + ("  ·  Profil vorhanden ✔" if has else "  ·  noch kein Profil"))
+                               if key else "Gerade läuft kein Spiel. Starte ein Spiel – oder lege ein Profil von Hand an.")
+        for w in box.winfo_children():
+            w.destroy()
+        profs = self.game_profiles()
+        if not profs:
+            self.lbl(box, "Noch keine Spiel-Profile gespeichert.", 9, muted=True, bg=T["panel"]).pack(anchor="w", pady=4)
+            return
+        cur = self._game_text() if self.game else ""
+        for name in sorted(profs, key=str.lower):
+            row = tk.Frame(box, bg=T["card"])
+            row.pack(fill="x", pady=3)
+            txt = tk.Frame(row, bg=T["card"])
+            txt.pack(side="left", fill="x", expand=True, padx=12, pady=8)
+            self.lbl(txt, name + ("   ● läuft gerade" if name == cur else ""), 10, bold=True, bg=T["card"],
+                     fg=T["acc"] if name == cur else None).pack(anchor="w")
+            self.lbl(txt, self._gp_describe(profs[name]), 8, muted=True, bg=T["card"], wraplength=480,
+                     justify="left").pack(anchor="w", pady=(2, 0))
+            self.btn(row, "🗑", lambda n=name: self.delete_game_profile(n), small=True, bg=T["card"]).pack(side="right", padx=(0, 10))
+            self.btn(row, "✏ Bearbeiten", lambda n=name: self.edit_game_profile(n), small=True, bg=T["card"]).pack(side="right", padx=4)
+            self.btn(row, "▶", lambda n=name: self.apply_game_profile(n), small=True, bg=T["card"]).pack(side="right")
+
+    _refresh_game_playlist = _refresh_game_profiles      # alter Name (wird noch von _on_game benutzt)
+
+    def game_profile_from_current(self):
+        """Profil für das laufende Spiel aus den jetzigen Einstellungen."""
         key = self._game_text() if self.game else ""
         if not key:
+            messagebox.showinfo(APP, "Gerade läuft kein Spiel.\n\nStarte zuerst das Spiel (z. B. Roblox) – "
+                                     "oder lege mit „+ Neues Profil“ eins von Hand an.")
             return
-        gp = self.cfg.setdefault("game_playlists", {})
-        v = self.gp_var.get()
-        if v == "(keine)":
-            gp.pop(key, None)
-        else:
-            gp[key] = v
+        if key in self.game_profiles() and not messagebox.askyesno(
+                APP, f"Für „{key}“ gibt es schon ein Profil. Mit den jetzigen Einstellungen überschreiben?"):
+            return
+        p = dict(self.game_profiles().get(key, {}))          # z. B. Playlist behalten, wenn gerade keine offen ist
+        p.update({k: v for k, v in dict(volume=self.vol_music.get(), target=self.target.get(),
+                                         fx=self._fx_current_choice(), board=self.sb_board,
+                                         playlist=self.view).items() if v is not None})
+        self.game_profiles()[key] = core.clean_game_profile(p)
         self._save()
+        self._refresh_game_profiles()
+        self.status_txt.set(f"✔ Profil gespeichert: {key}")
+
+    def delete_game_profile(self, name):
+        if name in self.game_profiles() and messagebox.askyesno(APP, f"Profil „{name}“ löschen?"):
+            del self.game_profiles()[name]
+            self._save()
+            self._refresh_game_profiles()
+
+    def edit_game_profile(self, name=None):
+        """Fenster zum Bearbeiten (name=None: neues Profil, Spielname eintippen)."""
+        T = self.T
+        p = dict(self.game_profiles().get(name, {})) if name else {}
+        win = tk.Toplevel(self, bg=T["bg"])
+        win.title("🎮 Spiel-Profil")
+        win.transient(self)
+        win.resizable(False, False)
+        f = tk.Frame(win, bg=T["bg"], padx=22, pady=18)
+        f.pack(fill="both")
+        self.lbl(f, "🎮 Spiel-Profil", 14, bold=True).pack(anchor="w")
+        self.lbl(f, "Wird automatisch geladen, sobald CleanVC das Spiel erkennt. „(nicht ändern)“ = so lassen, wie es gerade ist.",
+                 8, muted=True, wraplength=430, justify="left").pack(anchor="w", pady=(2, 12))
+        grid = tk.Frame(f, bg=T["bg"])
+        grid.pack(fill="x")
+        row = [0]
+
+        def line(title):
+            self.lbl(grid, title, 9, bold=True).grid(row=row[0], column=0, sticky="w", pady=6, padx=(0, 14))
+            cell = tk.Frame(grid, bg=T["bg"])
+            cell.grid(row=row[0], column=1, sticky="w", pady=6)
+            row[0] += 1
+            return cell
+
+        game_var = tk.StringVar(value=name or (self._game_text() if self.game else "🎮 "))
+        c = line("Spiel")
+        if name:
+            self.lbl(c, name, 10).pack(anchor="w")
+        else:
+            tk.Entry(c, textvariable=game_var, width=30, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                     relief="flat", font=(FONT, 10)).pack(ipady=4)
+
+        def combo(title, values, cur):
+            cc = line(title)
+            var = tk.StringVar(value=cur)
+            cb = ttk.Combobox(cc, textvariable=var, values=values, state="readonly", width=28)
+            cb.pack(anchor="w")
+            return var
+
+        K = self.GP_KEEP
+        pl_var = combo("🎶 Playlist", [K] + list(self.playlists), p.get("playlist") or K)
+        bd_var = combo("🔊 Soundboard-Board", [K, core.ALL_BOARD] + list(self.sound_boards), p.get("board") or K)
+        fxc = self._fx_choices()
+        fx_name = next((d for d, v in fxc if v == p.get("fx")), K)
+        fx_var = combo("✨ Musik-Effekt", [K] + [d for d, _ in fxc], fx_name)
+        tg_names = {"roblox": "Roblox", "discord": "Discord"}
+        tg_var = combo("🎯 Modus", [K, "Roblox", "Discord"], tg_names.get(p.get("target"), K))
+        c = line("🔈 Musik-Lautstärke")
+        vol_on = tk.BooleanVar(value="volume" in p)
+        vol = tk.DoubleVar(value=p.get("volume", self.vol_music.get()))
+        self.switch(c, vol_on).pack(side="left", padx=(0, 10))
+        self.mini_slider(c, vol, lambda v: None, maxv=200, length=180).pack(side="left")
+        hint = self.lbl(f, "", 8, muted=True, wraplength=430, justify="left")
+        hint.pack(anchor="w", pady=(8, 0))
+
+        def upd_hint(*a):
+            rb = tg_var.get() == "Roblox" or (tg_var.get() == K and self.target.get() == "roblox")
+            hint.config(text=f"🛡 Im Roblox-Modus mit Roblox-Schutz bleibt die Musik trotzdem bei höchstens "
+                             f"{self.RBX_MAX_VOL} %." if rb and vol_on.get() and vol.get() > self.RBX_MAX_VOL else "")
+        for v in (tg_var, vol_on, vol):
+            v.trace_add("write", upd_hint)
+        upd_hint()
+
+        def ok():
+            key = name or game_var.get().strip()
+            if key and not key.startswith("🎮 "):
+                key = "🎮 " + key
+            if not key or key == "🎮":
+                messagebox.showinfo(APP, "Bitte den Namen des Spiels eintragen (so wie links in der Seitenleiste).", parent=win)
+                return
+            newp = dict(playlist=None if pl_var.get() == K else pl_var.get(),
+                        board=None if bd_var.get() == K else bd_var.get(),
+                        fx=dict(fxc).get(fx_var.get()),
+                        target={"Roblox": "roblox", "Discord": "discord"}.get(tg_var.get()),
+                        volume=vol.get() if vol_on.get() else None)
+            self.game_profiles()[key] = core.clean_game_profile(newp)
+            self._save()
+            win.destroy()
+            self._refresh_game_profiles()
+            self.status_txt.set(f"✔ Profil gespeichert: {key}")
+        bar = tk.Frame(f, bg=T["bg"])
+        bar.pack(fill="x", pady=(16, 0))
+        self.btn(bar, "Speichern", ok, accent=True).pack(side="right")
+        self.btn(bar, "Abbrechen", win.destroy).pack(side="right", padx=(0, 8))
+        win.update_idletasks()
+        win.geometry(f"+{self.winfo_rootx() + 220}+{self.winfo_rooty() + 120}")
+        return win
+
+    def _set_game_profiles(self, col):
+        """Karte „🎮 Spiel-Profile“ (Extras-Tab)."""
+        T = self.T
+        box = self.section(col, "🎮 Spiel-Profile")
+        r = self.setting_row(box, "Profil pro Spiel", "Für jedes Spiel eigene Einstellungen: Playlist, Soundboard-Board, "
+                             "Musik-Lautstärke, Effekt und Roblox/Discord-Modus. Startest du das Spiel, lädt CleanVC sie "
+                             "automatisch. Die Playlist startet nur, wenn gerade nichts läuft.")
+        self.btn(r, "+ Neues Profil", lambda: self.edit_game_profile(None), small=True).pack()
+        r = self.setting_row(box, "Gerade erkannt", "…")
+        self.btn(r, "💾 Profil aus jetzigen Einstellungen", self.game_profile_from_current, accent=True, small=True).pack()
+        self.gp_now = [w for w in r.master.winfo_children() if w is not r][0].winfo_children()[1]   # Erklaer-Text der Zeile
+        self.gp_list = tk.Frame(box, bg=T["panel"])
+        self.gp_list.pack(fill="x", padx=18, pady=(0, 14))
+        self._refresh_game_profiles()
 
     def play_playlist_by_name(self, name):
         paths = self.playlists.get(name) or []
@@ -2875,18 +3401,11 @@ class App(tk.Tk):
         r = self.setting_row(box, "Automatisch auf Roblox umstellen", "Sobald Roblox läuft, werden deine Roblox-Einstellungen "
                              "geladen (Jugendschutz, Boost …).")
         self.switch(r, self.game_auto, self._save).pack()
-        r = self.setting_row(box, "🎶 Playlist pro Spiel", "Startest du dieses Spiel, legt CleanVC automatisch die "
-                             "gewählte Playlist los (nur wenn gerade nichts läuft). Spiel starten, dann hier wählen.")
-        self.gp_lbl = self.lbl(r, "", 8, muted=True, bg=T["panel"])
-        self.gp_lbl.pack(side="left", padx=(0, 6))
-        self.gp_var = tk.StringVar()
-        self.gp_combo = ttk.Combobox(r, textvariable=self.gp_var, state="readonly", width=18)
-        self.gp_combo.pack(side="left")
-        self.gp_combo.bind("<<ComboboxSelected>>", lambda e: self._set_game_playlist())
-        self._refresh_game_playlist()
         r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
                              last=True)
         self.switch(r, self.autostart, self.autostart_changed).pack()
+        self._set_game_profiles(col)          # 🎮 Spiel-Profile
+        self._set_overlay_editor(col)         # 🖼 Overlay-Editor
         box = self.section(col, "🙋 Songwünsche über Discord")
         r = self.setting_row(box, "Songwünsche an", "Deine Freunde schreiben im Discord  !wunsch Songname  (oder einen "
                              "Spotify/YouTube-Link) und der Song kommt in deine Warteschlange. !np zeigt, was läuft.")

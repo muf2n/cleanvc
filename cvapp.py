@@ -30,6 +30,7 @@ import core
 import cvlog
 _log = cvlog.setup(core.VERSION)
 import diagnose
+import stats as cvstats
 from core import (SR, APP, CONFIG, AUDIO_EXT, SOUND_DIR, LYR_CACHE, VOICEMOD_CACHE, sd, sf, re, shutil, BAD_RE,
                   get_lyrics, cached_words, transcribe_words, locate_words,
                   Player, VoiceFX, Engine, AppCapture, list_audio_apps, check_song, yt_to_mp3, find_cover,
@@ -831,13 +832,14 @@ class App(tk.Tk):
         self.ins, self.outs = list_devices() if sd else ([], [])
         self._init_vars()
         self._load_state()
+        self._st_init()                 # 📊 Statistik-Seite: Datei laden, Session zaehlen
         self._dash_init()
         threading.Thread(target=self._check_worker, daemon=True).start()
         threading.Thread(target=self._cover_worker, daemon=True).start()
         self.censorq = queue.Queue()
         self.censoring = set()
         threading.Thread(target=self._censor_worker, daemon=True).start()
-        self.page = self.cfg.get("page") if self.cfg.get("page") in ("dash", "music", "sounds", "mixer", "mic", "app", "settings") else "dash"
+        self.page = self.cfg.get("page") if self.cfg.get("page") in ("dash", "music", "sounds", "mixer", "mic", "app", "stats", "settings") else "dash"
         self._build_ui()
         self._apply_profile(self.target.get())
         for p in self.playlist:
@@ -1311,7 +1313,7 @@ class App(tk.Tk):
         self.pages = {}
         for name, fn in [("dash", self._page_dash), ("music", self._page_music), ("sounds", self._page_sounds), ("mixer", self._page_mixer),
                          ("mic", self._page_mic),
-                         ("app", self._page_app), ("settings", self._page_settings)]:
+                         ("app", self._page_app), ("stats", self._page_stats), ("settings", self._page_settings)]:
             f = tk.Frame(self.main, bg=T["bg"])
             fn(f)
             self.pages[name] = f
@@ -1335,6 +1337,8 @@ class App(tk.Tk):
             self._mixer_tick()       # Pegelanzeige laeuft nur, solange das Mischpult offen ist
         if name == "dash" and not getattr(self, "_dash_job", None):
             self._dash_tick()        # Übersicht frischt sich nur auf, solange sie sichtbar ist
+        if name == "stats":
+            self._st_render()        # Statistik beim Öffnen frisch auswerten
 
     def _build_sidebar(self, body):
         T = self.T
@@ -1355,7 +1359,7 @@ class App(tk.Tk):
         self.nav = {}
         for key, txt in [("dash", "🏠    Übersicht"), ("music", "🎵    Musik"), ("sounds", "🔊    Soundboard"), ("mixer", "🎚    Mischpult"),
                          ("mic", "🎙    Mikrofon"),
-                         ("app", "🎧    App-Sound"), ("settings", "⚙    Einstellungen")]:
+                         ("app", "🎧    App-Sound"), ("stats", "📊    Statistik"), ("settings", "⚙    Einstellungen")]:
             b = RButton(sb, txt, lambda k=key: self.show(k), T, kind="ghost", fill_x=True, anchor="w", font_size=10,
                         fg=T["muted"])
             b.h = 40
@@ -1824,6 +1828,7 @@ class App(tk.Tk):
             self._st_counted = (self.current, id(self.player.data))
             st["plays"] = st.get("plays", 0) + 1
             st["last"] = int(now)
+            self._st_count("play", src)
         self._st_save = getattr(self, "_st_save", 0) + dt
         if self._st_save > 60:
             self._st_save = 0
@@ -3964,6 +3969,7 @@ class App(tk.Tk):
             else:
                 self.engine.sfx.play(key, snd.get("start", 0), snd.get("end"), loop=snd.get("loop", False),
                                      key=key, exclusive=(mode == "exclusive"))
+                self._st_count("sound", snd.get("name") or os.path.basename(key))
         except Exception as ex:
             messagebox.showerror(APP, f"Sound konnte nicht abgespielt werden:\n{ex}")
 
@@ -5132,6 +5138,223 @@ class App(tk.Tk):
             self._save()
             self._rebuild_keep("music")
 
+    # ═════════════════════════════ 📊 Statistik-Seite ═════════════════════════════
+    # Zaehlen + Auswerten steckt in stats.py (reine Funktionen); hier nur Anbindung und Anzeige.
+    ST_WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+    def _st_init(self):
+        self.st_data = cvstats.load()
+        self._st_dirty = cvstats.migrate_cfg(self.st_data, getattr(self, "stats", {}))   # alte Top-10 uebernehmen
+        self.st_on = tk.BooleanVar(value=self.st_data.get("on", True))
+        self.st_period = tk.StringVar(value="7")
+        self._st_last_t = self._st_saved = time.time()
+        if self.st_data.get("on", True):
+            cvstats.add_session(self.st_data)
+            self._st_dirty = True
+
+    def _st_tick(self):
+        """Aus der Poll-Schleife: nur alle 5 s rechnen, alle 60 s speichern."""
+        now = time.time()
+        if now - self._st_last_t < 5:
+            return
+        dt = min(now - self._st_last_t, 10)       # nach Standby o. Ae. keine riesigen Spruenge
+        self._st_last_t = now
+        if self.st_data.get("on", True):
+            if self.player.playing and 0 <= self.current < len(self.playlist):
+                cvstats.add_time(self.st_data, dt)
+                self._st_dirty = True
+            if self.game and self.game.get("game"):
+                cvstats.add_game(self.st_data, self.game["game"], dt)
+                self._st_dirty = True
+        if self._st_dirty and now - self._st_saved >= 60:
+            self._st_flush()
+
+    def _st_count(self, kind, value):
+        d = getattr(self, "st_data", None)
+        if not d or not d.get("on", True):
+            return
+        try:
+            if kind == "play":
+                cvstats.add_play(d, value)
+            elif kind == "sound":
+                cvstats.add_sound(d, value)
+            elif kind == "censor":
+                cvstats.add_censor(d, cvstats.censor_category(value, core.BAD_RE, core._RBX_RE))
+            self._st_dirty = True
+        except Exception:
+            _log.debug("Statistik: Zaehlen fehlgeschlagen", exc_info=True)
+
+    def _st_flush(self):
+        self._st_saved = time.time()
+        if getattr(self, "_st_dirty", False) and hasattr(self, "st_data"):
+            self._st_dirty = False
+            if not cvstats.save(self.st_data):
+                _log.warning("Statistik nicht gespeichert")
+
+    def _st_toggle(self):
+        self.st_data["on"] = bool(self.st_on.get())
+        self._st_dirty = True
+        self._st_flush()
+        self.status_txt.set("📊 Statistik sammeln: " + ("an" if self.st_on.get() else "aus"))
+        self._st_render()
+
+    def _st_clear(self):
+        if not messagebox.askyesno(APP, "Die ganze Statistik löschen?\n\nWiedergabezeit, Top-Songs, Soundboard, "
+                                        "Zensur und Spiele werden auf null gesetzt. Das kann man nicht rückgängig machen."):
+            return
+        cvstats.clear(self.st_data)
+        self.stats = {}                 # auch die alte Top-10 in den Einstellungen
+        self._st_dirty = True
+        self._st_flush()
+        self._save()
+        self.status_txt.set("📊 Statistik gelöscht")
+        self._st_render()
+
+    def _page_stats(self, page):
+        T = self.T
+        right = self.header(page, "Statistik", "Was du so hörst und benutzt – nur auf deinem PC gespeichert.", "📊")
+        self.seg(right, self.st_period, [("7", "7 Tage"), ("30", "30 Tage"), ("all", "Alles")],
+                 cmd=self._st_render, bg=T["bg"]).pack()
+        area, inner = self.scroll_area(page)
+        area.pack(fill="both", expand=True)
+        self._st_inner = inner
+        self._st_render()
+
+    def _st_card(self, g, title, r, c, cs=1):
+        return self._dash_card(g, title, r, c, cs)
+
+    def _st_render(self):
+        inner = getattr(self, "_st_inner", None)
+        if inner is None or not inner.winfo_exists():
+            return
+        T = self.T
+        P = T["panel"]
+        for w in inner.winfo_children():
+            w.destroy()
+        per = self.st_period.get()
+        s = cvstats.summary(self.st_data, per)
+        g = tk.Frame(inner, bg=T["bg"])
+        g.pack(fill="x", padx=(0, 12))
+        for c in range(3):
+            g.columnconfigure(c, weight=1, uniform="st")
+        # kleine Kennzahlen
+        kp = tk.Frame(g, bg=T["bg"])
+        kp.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        hours = s["secs"] / 3600
+        ndays = len(s["per_day"]) if per != "all" else max(1, sum(1 for _, v in s["per_day"] if v > 0))
+        avg = s["secs"] / max(1, ndays)
+        nums = [(f"{hours:.1f}".replace(".", ",") + " Std.", "Musik gesamt"),
+                ((f"{avg / 3600:.1f}".replace(".", ",") + " Std.") if avg >= 3600 else f"{int(avg // 60)} Min.",
+                 "Ø pro Tag" if per != "all" else "Ø pro Musik-Tag"),
+                (str(s["plays"]), "Songs gespielt"),
+                (str(s["sessions"]), "App-Starts"),
+                (str(s["sound_uses"]), "Sounds gespielt")]
+        for i, (val, txt) in enumerate(nums):
+            kp.columnconfigure(i, weight=1, uniform="kpi")
+            b = RoundBox.make(kp, P, radius=16, pad=14)
+            b.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 5, 0 if i == len(nums) - 1 else 5))
+            self.lbl(b, val, 15, bold=True, bg=P).pack(anchor="w")
+            self.lbl(b, txt, 8, muted=True, bg=P).pack(anchor="w", pady=(2, 0))
+        # Wiedergabezeit pro Tag
+        title = {"7": "Wiedergabezeit – letzte 7 Tage", "30": "Wiedergabezeit – letzte 30 Tage"}.get(
+            per, "Wiedergabezeit pro Tag")
+        box = self._st_card(g, title, 1, 0, 3)
+        cv = tk.Canvas(box, height=164, bg=P, highlightthickness=0)
+        cv.pack(fill="x")
+        cv.bind("<Configure>", lambda e, d=s["per_day"]: self._st_draw_bars(cv, d))
+        if per == "all" and self.st_data["old"]["secs"] > 0:
+            self.lbl(box, "Ältere Tage sind zusammengefasst und zählen nur noch in den Summen.", 8, muted=True,
+                     bg=P).pack(anchor="w", pady=(6, 0))
+        # Top-Listen
+        empty = "Noch keine Daten in diesem Zeitraum."
+        box = self._st_card(g, "Top 5 Songs", 2, 0)
+        self._st_list(box, s["songs"], lambda n: f"{int(n)}×", empty + " Hör ein bisschen Musik 🎵")
+        box = self._st_card(g, "Top 5 Künstler", 2, 1)
+        self._st_list(box, s["artists"], lambda n: f"{int(n)}×",
+                      "Noch keine Künstler. Tipp: Dateien wie „Künstler - Titel“ benennen.")
+        box = self._st_card(g, "Soundboard Top 5", 2, 2)
+        self._st_list(box, s["sounds"], lambda n: f"{int(n)}×", "Noch kein Sound abgespielt.")
+        box = self._st_card(g, "Zensur pro Kategorie", 3, 0)
+        self._st_list(box, s["censor"], lambda n: f"{int(n)}×", "Noch nichts gepiept 🧼", rank=False)
+        box = self._st_card(g, "Spiele", 3, 1)
+        self._st_list(box, s["games"], cvstats.fmt_dur, "Noch kein Spiel erkannt.", rank=False)
+        # Datenschutz
+        box = self._st_card(g, "Datenschutz", 3, 2)
+        rr = tk.Frame(box, bg=P)
+        rr.pack(fill="x")
+        self.lbl(rr, "Statistik sammeln", 10, bold=True, bg=P).pack(side="left")
+        self.switch(rr, self.st_on, self._st_toggle).pack(side="right")
+        self.lbl(box, "🔒 Bleibt nur auf deinem PC. Nichts wird ins Internet geschickt.", 8, muted=True, bg=P,
+                 wraplength=230, justify="left").pack(anchor="w", pady=(8, 0))
+        if not self.st_on.get():
+            self.lbl(box, "Sammeln ist aus – es wird gerade nichts gezählt.", 8, bg=P, fg="#f5a524",
+                     wraplength=230, justify="left").pack(anchor="w", pady=(4, 0))
+        self.btn(box, "🗑  Statistik löschen", self._st_clear, small=True).pack(anchor="w", pady=(10, 0))
+        box.bind("<Configure>", lambda e, b=box: [w.config(wraplength=max(140, e.width - 10))
+                                                   for w in b.winfo_children() if isinstance(w, tk.Label)], add="+")
+
+    def _st_list(self, box, items, fmt, empty, rank=True):
+        T = self.T
+        P = T["panel"]
+        if not items:
+            self.lbl(box, empty, 9, muted=True, bg=P, wraplength=230, justify="left").pack(anchor="w")
+            return
+        mx = max(n for _, n in items) or 1
+        for i, (name, n) in enumerate(items, 1):
+            row = tk.Frame(box, bg=P)
+            row.pack(fill="x", pady=(0, 6))
+            top = tk.Frame(row, bg=P)
+            top.pack(fill="x")
+            if rank:
+                self.lbl(top, f"{i}.", 9, bold=True, muted=True, bg=P, width=2).pack(side="left")
+            self.lbl(top, fmt(n), 9, muted=True, bg=P).pack(side="right")
+            nm = self.lbl(top, name if len(name) <= 34 else name[:33] + "…", 9, bold=True, bg=P)
+            nm.pack(side="left", fill="x", expand=True)
+            bar = tk.Canvas(row, height=4, bg=_mix(P, T["fg"], 0.07), highlightthickness=0)
+            bar.pack(fill="x", pady=(3, 0))
+            bar.bind("<Configure>", lambda e, c=bar, f=n / mx: (c.delete("all"), c.create_rectangle(
+                0, 0, max(3, int(e.width * f)), 4, fill=T["acc"], outline="")))
+
+    def _st_draw_bars(self, cv, per_day):
+        try:
+            if not cv.winfo_exists():
+                return
+            T = self.T
+            cv.delete("all")
+            w, h = cv.winfo_width(), int(cv["height"])
+            n = max(1, len(per_day))
+            top, bot, left = 32, 20, 4
+            mx = max([v for _, v in per_day] + [1])
+            if not any(v for _, v in per_day):
+                cv.create_text(w / 2, h / 2 - 6, text="Noch keine Wiedergabezeit in diesem Zeitraum.",
+                               fill=T["muted"], font=(FONT, 9))
+            unit_h = mx >= 7200
+            lab = (f"{mx / 3600:.1f}".replace(".", ",") + " Std.") if unit_h else f"{int(mx // 60)} Min."
+            if any(v for _, v in per_day):
+                cv.create_text(left, 2, text="max. " + lab, anchor="nw", fill=T["muted"], font=(FONT, 7))
+            cv.create_line(left, h - bot, w - 2, h - bot, fill=_mix(T["panel"], T["fg"], 0.1))
+            slot = (w - left - 2) / n
+            bw = max(2, min(46, slot * 0.7))
+            step = 1 if n <= 10 else (5 if n <= 40 else 10)
+            for i, (day, v) in enumerate(per_day):
+                x = left + slot * i + slot / 2
+                bh = (h - top - bot) * (v / mx)
+                if v > 0:
+                    rrect(cv, x - bw / 2, h - bot - max(bh, 3), x + bw / 2, h - bot, min(6, bw / 2),
+                          fill=T["acc"], outline="")
+                    if n <= 10:
+                        cv.create_text(x, h - bot - max(bh, 3) - 3, text=cvstats.fmt_dur(v).replace(" Min.", " m")
+                                       .replace(" Std.", " h"), anchor="s", fill=T["fg"], font=(FONT, 7))
+                if i % step == 0 or i == n - 1:
+                    try:
+                        tm = time.strptime(day, "%Y-%m-%d")
+                        txt = (self.ST_WD[tm.tm_wday] + f" {tm.tm_mday}.") if n <= 10 else f"{tm.tm_mday}.{tm.tm_mon}."
+                    except ValueError:
+                        txt = day
+                    cv.create_text(x, h - bot + 4, text=txt, anchor="n", fill=T["muted"], font=(FONT, 7))
+        except tk.TclError:
+            pass
+
     # --- Tab: Zensur ---
     # ── Zensur-Verlauf (nur auf diesem PC, Woerter werden maskiert gespeichert) ──
     CEN_LOG = os.path.join(os.path.expanduser("~"), ".cleanvc_zensur.json")
@@ -5146,6 +5369,7 @@ class App(tk.Tk):
 
     def _add_cen_log(self, src, word, sure=True):
         self.cen_log.append(dict(t=time.strftime("%d.%m. %H:%M"), src=src, w=core.censor(word), sure=bool(sure)))
+        self._st_count("censor", word)
         del self.cen_log[:-300]
         if getattr(self, "_cl_job", None):
             self.after_cancel(self._cl_job)
@@ -6789,6 +7013,7 @@ class App(tk.Tk):
         self._overlay_tick()
         self._sleep_tick()
         self._stats_tick()
+        self._st_tick()
         self._f_game = self.game_detect.get()            # fuer Hintergrund-Threads (Tk-Variablen nur im Haupt-Thread lesen)
         self._f_dc = self.dc_status.get()
         self._f_appid = self.dc_appid.get().strip()
@@ -7078,6 +7303,7 @@ class App(tk.Tk):
         if getattr(self, "ovm", None):
             self.ovm.save()
         self._save()
+        self._st_flush()
         if getattr(self, "remote", None):
             self.remote.stop()
         try:

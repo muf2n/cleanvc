@@ -38,6 +38,13 @@ try:
     import assistant          # 🧭 Hilfe (regelbasiert)
 except Exception:             # z. B. Datei fehlt nach einem unvollstaendigen Update
     assistant = None
+try:
+    import i18n               # 🌐 Sprache Deutsch / English
+except Exception:             # Datei fehlt -> alles bleibt Deutsch
+    i18n = None
+tr = i18n.tr if i18n else (lambda t: t)
+if i18n:
+    i18n.install_tk()
 from core import (SR, APP, CONFIG, AUDIO_EXT, SOUND_DIR, LYR_CACHE, VOICEMOD_CACHE, sd, sf, re, shutil, BAD_RE,
                   get_lyrics, cached_words, transcribe_words, locate_words,
                   Player, VoiceFX, Engine, AppCapture, list_audio_apps, check_song, yt_to_mp3, find_cover,
@@ -105,7 +112,7 @@ class RButton(tk.Canvas):
         self.font = tkfont.Font(family=FONT, size=font_size or (9 if small else 10), weight="bold")
         self.h = 28 if small else 36
         self.fixed_w = width
-        w = width * 8 if width else self.font.measure(text) + (24 if small else 34)
+        w = width * 8 if width else self.font.measure(tr(text)) + (24 if small else 34)
         super().__init__(parent, width=w, height=self.h, bg=pbg, highlightthickness=0, bd=0, cursor="hand2")
         self.hover = self.down = False
         self.bind("<Enter>", lambda e: self._set(hover=True))
@@ -169,7 +176,7 @@ class RButton(tk.Canvas):
                 if k == "text":
                     self._text = v
                     if not self.fixed_w and not self.fill_x:
-                        kw["width"] = self.font.measure(v) + (24 if self.small else 34)
+                        kw["width"] = self.font.measure(tr(v)) + (24 if self.small else 34)
                 elif k == "fg":
                     self._fg = v
                 else:
@@ -182,6 +189,13 @@ class RButton(tk.Canvas):
         if redraw:
             self.draw()
     config = configure
+
+
+class TrVar(tk.StringVar):
+    """StringVar, deren Texte beim Setzen uebersetzt werden (fuer Labels mit textvariable)."""
+
+    def set(self, value):
+        return super().set(tr(value) if isinstance(value, str) else value)
 
 
 class RoundBox:
@@ -816,6 +830,8 @@ class App(tk.Tk):
                 self.cfg = core.load_config_dict(f)        # kein Dict -> {}, Infinity/NaN entfernt
         except Exception:
             _log.debug("ignoriert", exc_info=True)
+        if i18n:
+            i18n.set_lang(i18n.resolve(self.cfg.get("lang")))
         self.player = Player()
         self.fx = VoiceFX()
         self.engine = Engine(self.player, self.fx)
@@ -929,7 +945,7 @@ class App(tk.Tk):
         self.theme_name = V.StringVar(value="Schlicht")
         self.accent = ""
         self.app_sel = V.StringVar(value="")
-        self.status_txt = V.StringVar(value="")
+        self.status_txt = TrVar(value="")             # Statuszeile: Texte laufen durch tr()
         self.hear_beep = V.BooleanVar(value=True)
         self.stable = V.BooleanVar(value=True)
         self.auto_censor = V.BooleanVar(value=True)
@@ -1115,6 +1131,8 @@ class App(tk.Tk):
                                  ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()),
                    mic_profiles=getattr(self, "mic_profiles", {}),
                    page=self.page, tray_close=self.tray_close.get(), tray_hint=self.cfg.get("tray_hint", False))
+        if i18n and self.cfg.get("lang") in i18n.LANGS:
+            cfg["lang"] = self.cfg["lang"]          # 🌐 nur eine bewusst gewaehlte Sprache speichern
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=1)
@@ -2049,7 +2067,7 @@ class App(tk.Tk):
         def show(e=None):
             if not var.get():
                 ent.delete(0, "end")
-                ent.insert(0, text)
+                ent.insert(0, tr(text))
                 ent.config(fg=T["muted"])
                 ent.ph = True
 
@@ -4483,7 +4501,7 @@ class App(tk.Tk):
         self._mic_prof_rows = names
         lb.delete(0, "end")
         for n in names:
-            lb.insert("end", f"  {n}   –   {self._mic_profile_info(self._mic_profile_get(n))}")
+            lb.insert("end", f"  {n}   –   {tr(self._mic_profile_info(self._mic_profile_get(n)))}")
         if select in names:
             lb.selection_set(names.index(select))
             lb.see(names.index(select))
@@ -4703,8 +4721,8 @@ class App(tk.Tk):
             txt.delete("1.0", "end")
             state["words"] = []
             if not lines:
-                txt.insert("end", "Kein Songtext gefunden.\n\nKlick unten auf „🎤 Text per Spracherkennung“ – dann hört "
-                                  "CleanVC den Song selbst ab (dauert 1–2 Minuten).", "muted")
+                txt.insert("end", tr("Kein Songtext gefunden.\n\nKlick unten auf „🎤 Text per Spracherkennung“ – dann hört "
+                                     "CleanVC den Song selbst ab (dauert 1–2 Minuten)."), "muted")
             for t0, t1, line, exact in lines:
                 if t0 is not None:
                     txt.insert("end", f"{fmt(t0):>5}   ", "time")
@@ -4750,7 +4768,7 @@ class App(tk.Tk):
         def load():
             txt.config(state="normal")
             txt.delete("1.0", "end")
-            txt.insert("end", "Lade Songtext …", "muted")
+            txt.insert("end", tr("Lade Songtext …"), "muted")
             txt.config(state="disabled")
 
             def work():
@@ -5668,7 +5686,7 @@ class App(tk.Tk):
                 if i % step == 0 or i == n - 1:
                     try:
                         tm = time.strptime(day, "%Y-%m-%d")
-                        txt = (self.ST_WD[tm.tm_wday] + f" {tm.tm_mday}.") if n <= 10 else f"{tm.tm_mday}.{tm.tm_mon}."
+                        txt = (tr(self.ST_WD[tm.tm_wday]) + f" {tm.tm_mday}.") if n <= 10 else f"{tm.tm_mday}.{tm.tm_mon}."
                     except ValueError:
                         txt = day
                     cv.create_text(x, h - bot + 4, text=txt, anchor="n", fill=T["muted"], font=(FONT, 7))
@@ -5835,7 +5853,7 @@ class App(tk.Tk):
         def placeholder(on):
             if on and not var.get():
                 ent.config(fg=T["muted"])
-                var.set(hint)
+                var.set(tr(hint))
                 ph[0] = True
             elif not on and ph[0]:
                 var.set("")
@@ -5972,6 +5990,36 @@ class App(tk.Tk):
         tk.Frame(r, bg=T["acc"], width=24, height=24).pack(side="left", padx=(0, 8))
         self.btn(r, "Ändern …", self._pick_accent, small=True).pack(side="left", padx=(0, 4))
         self.btn(r, "Zurücksetzen", lambda: (setattr(self, "accent", ""), self._rebuild()), small=True).pack(side="left")
+        if i18n:
+            box = self.section(col, "🌐 Sprache / Language")
+            r = self.setting_row(box, "Sprache / Language", "Sprache der Oberfläche, der Handy-Fernbedienung und der "
+                                 "Antworten vom Discord-Bot.", last=True)
+            self.lang_var = tk.StringVar(value=i18n.LANG)
+            self.seg(r, self.lang_var, [("de", "Deutsch"), ("en", "English")],
+                     cmd=lambda: self.set_language(self.lang_var.get())).pack()
+
+    def set_language(self, code):
+        """🌐 Sprache wechseln: speichern und die Oberflaeche ohne Neustart neu aufbauen."""
+        if not i18n or code not in i18n.LANGS:
+            return
+        self.cfg["lang"] = code
+        changed = i18n.LANG != code
+        i18n.set_lang(code)
+        self._save()
+        if not changed:
+            return
+        self._rebuild_keep("look")
+        if getattr(self, "ovm", None):
+            try:
+                self.ovm.build()          # Overlay-Widgets mit neuen Texten
+            except Exception:
+                _log.debug("ignoriert", exc_info=True)
+        if getattr(self, "tray", None) is not None:
+            self._tray_stop()             # Taskleisten-Menue neu (eigener Thread)
+            self.after(400, self._tray_start)
+        rc = getattr(self, "_remote_cache", None)
+        if isinstance(rc, dict):
+            rc["v"] = dict(rc.get("v") or {}, lang=code)
 
     # --- Tab: Updates ---
     def _set_update(self, col):
@@ -6150,7 +6198,7 @@ class App(tk.Tk):
         row.pack(fill="x", padx=14, pady=(0, 6))
         if not hasattr(self, "assist_q"):
             self.assist_q = tk.StringVar(value="")
-        cb = ttk.Combobox(row, textvariable=self.assist_q, values=[t for _, t, _ in assistant.PROBLEMS], width=46)
+        cb = ttk.Combobox(row, textvariable=self.assist_q, values=[tr(t) for _, t, _ in assistant.PROBLEMS], width=46)
         cb.pack(side="left", padx=(0, 6))
         go = lambda *a: self.assist_ask(self.assist_q.get())
         cb.bind("<<ComboboxSelected>>", go)
@@ -6161,6 +6209,8 @@ class App(tk.Tk):
         self._render_assist()
 
     def assist_ask(self, text):
+        if assistant and i18n:          # 🌐 uebersetzter Titel aus der Liste -> deutscher Titel
+            text = {tr(t): t for _, t, _ in assistant.PROBLEMS}.get(text, text)
         self.assist_key = assistant.match_problem(text) if assistant else None
         self.assist_text = text
         self._render_assist()
@@ -7394,7 +7444,7 @@ class App(tk.Tk):
                 if a is None:
                     items.append(pystray.Menu.SEPARATOR)
                 else:
-                    items.append(pystray.MenuItem(a[0], (lambda c: lambda icon, item: self._tray_fire(c))(a[1]),
+                    items.append(pystray.MenuItem(tr(a[0]), (lambda c: lambda icon, item: self._tray_fire(c))(a[1]),
                                                   default=a[1] == "show"))
             self.tray = pystray.Icon("CleanVC", self._tray_image(), "CleanVC", pystray.Menu(*items))
             threading.Thread(target=self.tray.run, daemon=True, name="tray").start()
@@ -7425,7 +7475,7 @@ class App(tk.Tk):
         if t is None or not getattr(t, "HAS_NOTIFICATION", True):
             return False
         try:
-            t.notify(msg, "CleanVC")
+            t.notify(tr(msg), "CleanVC")
             return True
         except Exception:
             _log.debug("ignoriert", exc_info=True)

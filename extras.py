@@ -14,6 +14,18 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _log = logging.getLogger("cleanvc.extras")
+try:
+    import i18n               # 🌐 Deutsch / English
+except Exception:
+    i18n = None
+
+
+def tr(text):
+    return i18n.tr(text) if i18n else text
+
+
+def cur_lang():
+    return i18n.LANG if i18n else "de"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -205,6 +217,11 @@ input[type=range]:disabled{opacity:.35}
 <div class="hint">Der rote Knopf schaltet einen Kanal stumm. Mikro ganz aus: oben „Mikro“ antippen.</div></div>
 <div class="err" id="err">⚠ Keine Verbindung zum PC – ist CleanVC offen?</div><div class="toast" id="toast"></div>
 <script>
+let LANG=document.documentElement.lang||'de';const EN=/*EN*/{};
+const L=s=>(LANG=='en'&&EN[s])||s;
+function xl(){const w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode()){const p=n.parentNode;if(!p||p.closest('#songs,#pls,#sounds,#boards,#mix,#tt,#sub,#gm,#vl,#t1,#t2,script,style'))continue;if(n._o===undefined)n._o=n.nodeValue;const t=n._o.trim();if(t)n.nodeValue=n._o.replace(t,L(t))}
+ document.querySelectorAll('[aria-label]').forEach(b=>{if(b._o===undefined)b._o=b.getAttribute('aria-label');b.setAttribute('aria-label',L(b._o))})}
+xl();
 const Q=new URLSearchParams(location.search);let K=Q.get('k'),T=localStorage.getItem('cvt')||'',S=null,DEAD=false,BUSY=false;
 if(K)history.replaceState(null,'',location.pathname);
 const $=id=>document.getElementById(id);
@@ -220,8 +237,8 @@ const api=p=>fetch(p,{headers:{'X-CleanVC-Token':T},cache:'no-store'});
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',2200)}
 function gone(m){DEAD=true;$('gatemsg').textContent=m;$('gate').style.display='flex'}
 function pair(){return fetch('/api/pair?k='+encodeURIComponent(K),{cache:'no-store'}).then(r=>{if(!r.ok)throw r.status;return r.json()}).then(d=>{T=d.t;K=null;localStorage.setItem('cvt',T)})}
-function lost(){T='';localStorage.removeItem('cvt');if(!K)gone('Dieses Handy wurde in CleanVC getrennt. Scanne den QR-Code am PC neu.')}
-function c(a,v){if(DEAD)return;api('/api/cmd?c='+ue(a)+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(r=>{if(r.status==403)toast('🔒 Dafür hat dieses Handy keine Erlaubnis');else if(r.status==401)lost();setTimeout(load,200)}).catch(()=>{$('err').style.display='block'})}
+function lost(){T='';localStorage.removeItem('cvt');if(!K)gone(L('Dieses Handy wurde in CleanVC getrennt. Scanne den QR-Code am PC neu.'))}
+function c(a,v){if(DEAD)return;api('/api/cmd?c='+ue(a)+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(r=>{if(r.status==403)toast(L('🔒 Dafür hat dieses Handy keine Erlaubnis'));else if(r.status==401)lost();setTimeout(load,200)}).catch(()=>{$('err').style.display='block'})}
 function tab(n){for(let i=1;i<5;i++)$('p'+i).classList.toggle('show',i==n);document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t==n))}
 function pl(i){c('playlist',i<0?'':S.playlists[i].n);tab(1)}
 function bd(i){c('board',S.boards[i])}
@@ -229,15 +246,16 @@ function mx(k,v){c('mix',k+':'+v)}
 const PLAY='<path d="M8 5v14l11-7z"/>',PAUSE='<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
 const SPK='<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>';
 function load(){if(DEAD||BUSY)return;
- if(!T){if(!K)return gone('Scanne den QR-Code in CleanVC (Extras → Handy-Fernbedienung) mit der Handy-Kamera.');
-  BUSY=true;pair().then(()=>{BUSY=false;load()}).catch(e=>{BUSY=false;gone(e==429?'Zu viele Versuche – warte eine Minute und scanne dann neu.':e==409?'Zu viele Geräte verbunden. Trenne zuerst eins in CleanVC.':'Dieser QR-Code ist nicht mehr gültig. Zeig in CleanVC den neuen QR-Code und scanne ihn.')});return}
+ if(!T){if(!K)return gone(L('Scanne den QR-Code in CleanVC (Extras → Handy-Fernbedienung) mit der Handy-Kamera.'));
+  BUSY=true;pair().then(()=>{BUSY=false;load()}).catch(e=>{BUSY=false;gone(L(e==429?'Zu viele Versuche – warte eine Minute und scanne dann neu.':e==409?'Zu viele Geräte verbunden. Trenne zuerst eins in CleanVC.':'Dieser QR-Code ist nicht mehr gültig. Zeig in CleanVC den neuen QR-Code und scanne ihn.'))});return}
  api('/api/state').then(r=>{if(r.status==401){lost();throw 0}return r.json()}).then(render).catch(e=>{if(e!==0)$('err').style.display='block'})}
 function render(d){$('err').style.display='none';if(!d.songs)return;S=d;const P=d.perms||{};
- $('gm').textContent=d.game||d.dev||'verbunden';
- $('tt').textContent=d.title||'Nichts ausgewählt';$('sub').textContent=d.title?(d.view||'Alle Songs'):'Tippe unten auf einen Song';
+ if(d.lang&&d.lang!==LANG){LANG=d.lang;document.documentElement.lang=LANG;xl();render.k1=render.k2=render.k3=render.k4=null}
+ $('gm').textContent=d.game||L(d.dev||'')||L('verbunden');
+ $('tt').textContent=d.title||L('Nichts ausgewählt');$('sub').textContent=d.title?L(d.view||'Alle Songs'):L('Tippe unten auf einen Song');
  $('pi').innerHTML=d.playing?PAUSE:PLAY;$('pb').style.width=(d.len?100*d.pos/d.len:0)+'%';$('t1').textContent=fmt(d.pos);$('t2').textContent=fmt(d.len);
  $('shuf').classList.toggle('on',d.shuffle);$('loop').classList.toggle('on',d.loop);
- const m=$('mic');m.className='chip '+(d.mic?'on':'off');m.textContent=d.mic?'🎙 Mikro an':'🔇 Mikro stumm';m.disabled=!P.mic;
+ const m=$('mic');m.className='chip '+(d.mic?'on':'off');m.textContent=L(d.mic?'🎙 Mikro an':'🔇 Mikro stumm');m.disabled=!P.mic;
  document.querySelectorAll('.m').forEach(b=>b.disabled=!P.music);document.querySelectorAll('.s').forEach(b=>b.disabled=!P.sfx);
  $('p1').classList.toggle('nope',!P.music);$('p2').classList.toggle('nope',!P.music);$('p3').classList.toggle('nope',!P.sfx);$('p4').classList.toggle('nope',!P.vol);
  const v=$('vol');v.disabled=!P.vol;if(d.guard)v.max=d.guard;else v.max=200;if(document.activeElement!==v){v.value=d.vol;$('vl').textContent=d.vol+'%'}
@@ -245,22 +263,40 @@ function render(d){$('err').style.display='none';if(!d.songs)return;S=d;const P=
  if(cu!==render.cu){render.cu=cu;$('cov').style.backgroundImage=cu?'url("'+cu+'")':'';$('cov').textContent=cu?'':'♪';$('bgb').style.backgroundImage=cu?'url("'+cu+'")':''}
  const k1=[d.sig,d.cur,d.playing,P.music].join('|');
  if(k1!==render.k1){render.k1=k1;
-  $('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" '+(P.music?'':'disabled ')+'onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(&quot;'+cov(i)+'&quot;)"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?'🔒 gesperrt (nicht jugendfrei)':esc(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">Noch keine Songs.<br>Lade am PC welche über YouTube.</div>'}
+  $('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" '+(P.music?'':'disabled ')+'onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(&quot;'+cov(i)+'&quot;)"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?L('🔒 gesperrt (nicht jugendfrei)'):esc(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">'+L('Noch keine Songs.')+'<br>'+L('Lade am PC welche über YouTube.')+'</div>'}
  const k2=JSON.stringify([d.playlists,d.view,P.music]);
  if(k2!==render.k2){render.k2=k2;const dis=P.music?'':'disabled ';
-  $('pls').innerHTML='<button class="song'+(d.view?'':' cur')+'" '+dis+'onclick="pl(-1)"><div class="th" style="background:#1db954">♪</div><div class="sn"><b>Alle Songs</b><small>'+num(d.total)+' Songs</small></div></button>'+
+  $('pls').innerHTML='<button class="song'+(d.view?'':' cur')+'" '+dis+'onclick="pl(-1)"><div class="th" style="background:#1db954">♪</div><div class="sn"><b>'+L('Alle Songs')+'</b><small>'+num(d.total)+' Songs</small></div></button>'+
   (d.playlists||[]).map((p,i)=>'<button class="song'+(p.n==d.view?' cur':'')+'" '+dis+'onclick="pl('+i+')"><div class="th" style="background:'+col(p.n)+'">≡</div><div class="sn"><b>'+esc(p.n)+'</b><small>'+num(p.c)+' Songs</small></div></button>').join('')}
  const k3=JSON.stringify([d.boards,d.board,d.sounds,P.sfx]);
  if(k3!==render.k3){render.k3=k3;const dis=P.sfx?'':'disabled ';
-  $('boards').innerHTML=(d.boards||[]).length>1?d.boards.map((b,i)=>'<button '+dis+'class="'+(b==d.board?'on':'')+'" onclick="bd('+i+')">'+esc(b)+'</button>').join(''):'';
-  $('sounds').innerHTML=(d.sounds||[]).length?d.sounds.map(s=>'<button '+dis+'class="tile" style="background:'+col(s.n)+'" onclick="c(\'sound\','+num(s.i)+')">'+SPK+esc(s.n)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">Keine Sounds in diesem Board.</div>'}
- const g=$('guard');g.style.display=d.guard?'block':'none';if(d.guard)g.textContent='🛡 Roblox-Schutz an: Musik höchstens '+d.guard+' %';
+  $('boards').innerHTML=(d.boards||[]).length>1?d.boards.map((b0,i)=>{const b=L(b0);return '<button '+dis+'class="'+(b0==d.board?'on':'')+'" onclick="bd('+i+')">'+esc(b)+'</button>'}).join(''):'';
+  $('sounds').innerHTML=(d.sounds||[]).length?d.sounds.map(s=>'<button '+dis+'class="tile" style="background:'+col(s.n)+'" onclick="c(\'sound\','+num(s.i)+')">'+SPK+esc(s.n)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">'+L('Keine Sounds in diesem Board.')+'</div>'}
+ const g=$('guard');g.style.display=d.guard?'block':'none';if(d.guard)g.textContent=L('🛡 Roblox-Schutz an: Musik höchstens {} %').replace('{}',num(d.guard));
  const k4=JSON.stringify([(d.mix||[]).map(x=>[x.k,x.n,x.max]),P.vol,d.guard]);
  if(k4!==render.k4){render.k4=k4;const dis=P.vol?'':'disabled ';
-  $('mix').innerHTML=(d.mix||[]).map(x=>(x=Object.assign({},x,{k:key(x.k)}),x)).map(x=>'<div class="mx"><div class="mxh"><b>'+esc(x.n)+'</b><span id="mv_'+x.k+'"></span></div><div class="mxr"><input '+dis+'type="range" id="mr_'+x.k+'" min="0" max="'+num(x.k=='music'&&d.guard?d.guard:x.max)+'" oninput="$(\'mv_'+x.k+'\').textContent=this.value+\'%\'" onchange="mx(\''+x.k+'\',this.value)"><button '+dis+'class="mb" id="mm_'+x.k+'" aria-label="stumm" onclick="c(\'mute\',\''+x.k+'\')">🔇</button></div></div>').join('')}
- (d.mix||[]).forEach(x=>{x=Object.assign({},x,{k:key(x.k)});const r=$('mr_'+x.k);if(!r)return;if(document.activeElement!==r){r.value=x.v;$('mv_'+x.k).textContent=x.mute?'stumm':x.v+'%'}$('mm_'+x.k).classList.toggle('on',!!x.mute)})}
+  $('mix').innerHTML=(d.mix||[]).map(x=>(x=Object.assign({},x,{k:key(x.k)}),x)).map(x=>'<div class="mx"><div class="mxh"><b>'+esc(x.n)+'</b><span id="mv_'+x.k+'"></span></div><div class="mxr"><input '+dis+'type="range" id="mr_'+x.k+'" min="0" max="'+num(x.k=='music'&&d.guard?d.guard:x.max)+'" oninput="$(\'mv_'+x.k+'\').textContent=this.value+\'%\'" onchange="mx(\''+x.k+'\',this.value)"><button '+dis+'class="mb" id="mm_'+x.k+'" aria-label="'+L('stumm')+'" onclick="c(\'mute\',\''+x.k+'\')">🔇</button></div></div>').join('')}
+ (d.mix||[]).forEach(x=>{x=Object.assign({},x,{k:key(x.k)});const r=$('mr_'+x.k);if(!r)return;if(document.activeElement!==r){r.value=x.v;$('mv_'+x.k).textContent=x.mute?L('stumm'):x.v+'%'}$('mm_'+x.k).classList.toggle('on',!!x.mute)})}
 load();setInterval(load,1000);
 </script></body></html>"""
+
+_PAGE_CACHE = {}
+PAGE_DATA_TEXTS = ("Alle", "♥ Favoriten", "🕘 Zuletzt gespielt", "Dieser PC", "Handy", "Gerät")
+
+
+def page_html(lang=None):
+    """Handy-Seite in der aktuellen Sprache: <html lang> + Woerterbuch (nur Texte, die auf der Seite vorkommen)."""
+    lang = lang or cur_lang()
+    if lang not in _PAGE_CACHE:
+        en = {}
+        if i18n:
+            for k, v in i18n.table().items():
+                if v != k and len(k) > 1 and (k in PAGE or k in PAGE_DATA_TEXTS) and "{" not in k[:1]:
+                    en[k] = v
+        js = json.dumps(en, ensure_ascii=True, sort_keys=True).replace("</", "<\\/")
+        _PAGE_CACHE[lang] = PAGE.replace('<html lang="de">', f'<html lang="{lang}">', 1).replace("/*EN*/{}", js, 1)
+    return _PAGE_CACHE[lang]
+
 
 # Rechte pro Handy
 PERMS = ("music", "vol", "mic", "sfx")
@@ -457,7 +493,7 @@ class Remote:
         txt = "text/plain; charset=utf-8"
         js = "application/json"
         if u.path == "/":
-            return 200, PAGE, "text/html; charset=utf-8", False
+            return 200, page_html(), "text/html; charset=utf-8", False
         if u.path == "/api/pair":
             code, res = self.pair(arg("k"), ua, ip)
             if code != 200:
@@ -600,7 +636,9 @@ def remote_extra_state(app):
     idx = core.board_indices(app.sounds, getattr(app, "sound_boards", {}), board)
     sounds = [dict(n=app.sounds[i]["name"][:30], i=i) for i in idx]
     pls = [dict(n=n, c=len(l)) for n, l in app.playlists.items()]
-    return dict(mix=mix, guard=app.RBX_MAX_VOL if app._guard_on() else 0, boards=boards,
+    for x in mix:
+        x["n"] = tr(x["n"])
+    return dict(lang=cur_lang(), mix=mix, guard=app.RBX_MAX_VOL if app._guard_on() else 0, boards=boards,
                 board=board if board in boards else core.ALL_BOARD, sounds=sounds, playlists=pls,
                 view=app.view or "", total=len(app.playlist))
 
@@ -1333,7 +1371,7 @@ class WishBot:
                 _log.debug("Bot-Befehl fehlgeschlagen", exc_info=True)
                 reply = None
             if reply:
-                await msg.reply(reply[:1900])
+                await msg.reply(tr(reply)[:1900])     # eingebaute Texte je nach Sprache
 
         @client.event
         async def on_voice_state_update(member, before, after):
@@ -1366,7 +1404,7 @@ class WishBot:
 
         async def go():
             ch = c.get_channel(channel_id) or await c.fetch_channel(channel_id)
-            await ch.send(text[:1900])
+            await ch.send(tr(text)[:1900])
         try:
             import asyncio
             asyncio.run_coroutine_threadsafe(go(), loop)

@@ -39,6 +39,39 @@ def _message(title, text):
         pass
 
 
+def _lang():
+    """Sprache fuer die Startmeldungen: gespeicherte Wahl, sonst Systemsprache. Nie ein Fehler."""
+    try:
+        import i18n
+        return i18n.lang_from_config()
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".cleanvc.json"), encoding="utf-8") as f:
+            lang = json.load(f).get("lang")
+        if lang in ("de", "en"):
+            return lang
+    except Exception:
+        pass
+    return "de"
+
+
+_TEXTS = {
+    "rollback": ("Das letzte Update hat nicht funktioniert.\n\n"
+                 "CleanVC hat automatisch die vorherige Version wiederhergestellt und startet neu.",
+                 "The last update didn't work.\n\n"
+                 "CleanVC automatically restored the previous version and is restarting."),
+    "title": ("CleanVC – Fehler beim Start", "CleanVC – Startup error"),
+    "failed": ("CleanVC konnte nicht starten.", "CleanVC couldn't start."),
+    "details": ("Details stehen in:", "Details are in:"),
+}
+
+
+def _t(key):
+    de, en = _TEXTS[key]
+    return en if _lang() == "en" else de
+
+
 def _rollback():
     """Stellt die Dateien aus dem letzten Update wieder her. True = zurueckgesetzt."""
     try:
@@ -78,14 +111,13 @@ def run():
         err = traceback.format_exc()
         _write_log("Startfehler:\n" + err)
         if os.path.exists(MARKER) and _rollback():
-            _message("CleanVC", "Das letzte Update hat nicht funktioniert.\n\n"
-                                "CleanVC hat automatisch die vorherige Version wiederhergestellt und startet neu.")
+            _message("CleanVC", _t("rollback"))
             import subprocess
             subprocess.Popen([sys.executable, os.path.abspath(__file__), "--restart"], cwd=BASE_DIR)
             return
-        _message("CleanVC – Fehler beim Start",
-                 "CleanVC konnte nicht starten.\n\n" + err.strip().splitlines()[-1][:300] +
-                 f"\n\nDetails stehen in:\n{os.path.join(LOG_DIR, 'start_fehler.log')}")
+        _message(_t("title"),
+                 _t("failed") + "\n\n" + err.strip().splitlines()[-1][:300] +
+                 f"\n\n{_t('details')}\n{os.path.join(LOG_DIR, 'start_fehler.log')}")
         raise
 
 

@@ -666,12 +666,13 @@ class App(tk.Tk):
         self.ins, self.outs = list_devices() if sd else ([], [])
         self._init_vars()
         self._load_state()
+        self._dash_init()
         threading.Thread(target=self._check_worker, daemon=True).start()
         threading.Thread(target=self._cover_worker, daemon=True).start()
         self.censorq = queue.Queue()
         self.censoring = set()
         threading.Thread(target=self._censor_worker, daemon=True).start()
-        self.page = "music"
+        self.page = self.cfg.get("page") if self.cfg.get("page") in ("dash", "music", "sounds", "mixer", "mic", "app", "settings") else "dash"
         self._build_ui()
         self._apply_profile(self.target.get())
         for p in self.playlist:
@@ -913,7 +914,8 @@ class App(tk.Tk):
                    mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
                                  treble=self.mic_treble.get(), gate=self.mic_gate.get(),
                                  ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()),
-                   mic_profiles=getattr(self, "mic_profiles", {}))
+                   mic_profiles=getattr(self, "mic_profiles", {}),
+                   page=self.page, tray_close=self.tray_close.get(), tray_hint=self.cfg.get("tray_hint", False))
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=1)
@@ -1131,7 +1133,7 @@ class App(tk.Tk):
         self.main = tk.Frame(body, bg=T["bg"])
         self.main.pack(side="left", fill="both", expand=True)
         self.pages = {}
-        for name, fn in [("music", self._page_music), ("sounds", self._page_sounds), ("mixer", self._page_mixer),
+        for name, fn in [("dash", self._page_dash), ("music", self._page_music), ("sounds", self._page_sounds), ("mixer", self._page_mixer),
                          ("mic", self._page_mic),
                          ("app", self._page_app), ("settings", self._page_settings)]:
             f = tk.Frame(self.main, bg=T["bg"])
@@ -1155,6 +1157,8 @@ class App(tk.Tk):
             b.draw()
         if name == "mixer" and not getattr(self, "_mix_job", None):
             self._mixer_tick()       # Pegelanzeige laeuft nur, solange das Mischpult offen ist
+        if name == "dash" and not getattr(self, "_dash_job", None):
+            self._dash_tick()        # Übersicht frischt sich nur auf, solange sie sichtbar ist
 
     def _build_sidebar(self, body):
         T = self.T
@@ -1173,7 +1177,7 @@ class App(tk.Tk):
         self.lbl(tt, f"Version {VERSION}", 7, muted=True, bg=T["side"]).pack(anchor="w")
         self.lbl(sb, "MENÜ", 7, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=22, pady=(0, 6))
         self.nav = {}
-        for key, txt in [("music", "🎵    Musik"), ("sounds", "🔊    Soundboard"), ("mixer", "🎚    Mischpult"),
+        for key, txt in [("dash", "🏠    Übersicht"), ("music", "🎵    Musik"), ("sounds", "🔊    Soundboard"), ("mixer", "🎚    Mischpult"),
                          ("mic", "🎙    Mikrofon"),
                          ("app", "🎧    App-Sound"), ("settings", "⚙    Einstellungen")]:
             b = RButton(sb, txt, lambda k=key: self.show(k), T, kind="ghost", fill_x=True, anchor="w", font_size=10,
@@ -2884,9 +2888,13 @@ class App(tk.Tk):
         self.gp_combo.pack(side="left")
         self.gp_combo.bind("<<ComboboxSelected>>", lambda e: self._set_game_playlist())
         self._refresh_game_playlist()
-        r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.",
-                             last=True)
+        r = self.setting_row(box, "Mit Windows starten", "CleanVC startet automatisch (minimiert), wenn du den PC anmachst.")
         self.switch(r, self.autostart, self.autostart_changed).pack()
+        r = self.setting_row(box, "Beim Schließen in die Taskleiste minimieren", "Das ✕ versteckt CleanVC nur – es läuft "
+                             "unten rechts (Symbol neben der Uhr) weiter. Beenden über Rechtsklick auf das Symbol."
+                             + ("" if getattr(self, "tray", None) is not None else "  (Gerade aus: Paket „pystray“ fehlt.)"),
+                             last=True)
+        self.switch(r, self.tray_close, self._save).pack()
         box = self.section(col, "🙋 Songwünsche über Discord")
         r = self.setting_row(box, "Songwünsche an", "Deine Freunde schreiben im Discord  !wunsch Songname  (oder einen "
                              "Spotify/YouTube-Link) und der Song kommt in deine Warteschlange. !np zeigt, was läuft.")
@@ -5652,9 +5660,421 @@ class App(tk.Tk):
         except Exception:
             _log.debug("ignoriert", exc_info=True)
         import subprocess
+        self._dash_shutdown()
         _release_single()
         subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "cleanvc.py"), "--restart"], cwd=BASE_DIR)
         self.destroy()
+
+    # ═════════════════════════════ Übersicht (Dashboard), Taskleisten-Symbol, Benachrichtigungen ═════════════════════════════
+    ACT_MAX = 30            # so viele Statusmeldungen merken (gezeigt werden die neuesten 6)
+
+    def _dash_init(self):
+        """Aktivitaeten-Liste + Taskleisten-Symbol vorbereiten (einmal im __init__)."""
+        self.activity = []
+        self.tray = None
+        self._tray_last_note = 0.0
+        self._really_quit = False
+        self.tray_close = tk.BooleanVar(value=bool(self.cfg.get("tray_close", False)))
+        self.status_txt.trace_add("write", lambda *a: self._act_push(self.status_txt.get()))
+        self.after(900, self._tray_start)
+
+    # ───────────── Letzte Aktivitäten ─────────────
+    @staticmethod
+    def _act_key(text):
+        """Gleicher Anfang ohne Zahlen = gleiche Meldung (z. B. Download-Fortschritt 10 % -> 20 %)."""
+        k = re.sub(r"^\[\d+/\d+\]\s*", "", text)
+        k = re.split(r"\d", k)[0].strip()
+        return k if len(k) >= 3 else text
+
+    def _act_push(self, text, now=None):
+        text = " ".join(str(text or "").split())
+        if not text:
+            return
+        now = time.time() if now is None else now
+        acts = self.activity
+        if acts and (acts[-1][1] == text or (now - acts[-1][0] < 6 and self._act_key(acts[-1][1]) == self._act_key(text))):
+            acts[-1] = (now, text)        # Fortschritt ersetzt die letzte Zeile statt die Liste zu fluten
+        else:
+            acts.append((now, text))
+        del acts[:-self.ACT_MAX]
+
+    def _act_lines(self, n=6):
+        """Die neuesten n Meldungen (neueste zuerst) als (Uhrzeit, Text)."""
+        return [(time.strftime("%H:%M", time.localtime(t)), txt) for t, txt in reversed(self.activity[-n:])]
+
+    # ───────────── Werte für die Übersicht (ohne Tk-Widgets, testbar) ─────────────
+    def _dash_proc(self):
+        """CPU (% vom ganzen PC) und RAM (MB) von CleanVC selbst – oder None ohne psutil."""
+        try:
+            import psutil
+        except Exception:
+            return None
+        pr = getattr(self, "_dash_ps", None)
+        if pr is None:
+            pr = self._dash_ps = psutil.Process()
+            pr.cpu_percent(None)
+        try:
+            return pr.cpu_percent(None) / max(1, psutil.cpu_count() or 1), pr.memory_info().rss / 1048576
+        except Exception:
+            return None
+
+    def _dash_values(self):
+        pl, eng = self.player, self.engine
+        muted = None                       # None = normale, gedaempfte Farbe
+        v = {}
+        cur = self.playlist[self.current] if 0 <= self.current < len(self.playlist) else None
+        v["path"] = cur
+        v["title"] = os.path.splitext(os.path.basename(cur))[0] if cur else "Nichts ausgewählt"
+        v["song_status"], v["song_col"] = self._status_of(cur) if cur else ("Wähle einen Song unter „Musik“", muted)
+        n, pos = pl.length or 0, pl.pos or 0
+        v["frac"] = min(1.0, pos / n) if n else 0.0
+        v["t_now"], v["t_len"] = fmt(pos / SR), fmt(n / SR)
+        v["playing"] = bool(pl.playing)
+        run = bool(eng.running)
+        mic = bool(self.mic_on.get())
+        out = re.sub(r"\s*\[[^\]]*\]\s*$", "", self.out_var.get() or "").strip()
+        out_ok = "cable" in out.lower()
+        guard, roblox = bool(self.rbx_guard.get()), self.target.get() == "roblox"
+        bot = getattr(self, "wishbot", None)
+        v["status"] = [
+            ("mic", "🎙 Mikro", f"an · {int(self.vol_mic.get())} %" if mic else "aus", GREEN if mic else RED),
+            ("out", "🔌 Ausgang", (out[:22] + ("…" if len(out) > 22 else "")) or "keins gewählt", GREEN if out_ok else ORANGE),
+            ("mode", "🎮 Modus", "Roblox" if roblox else "Discord", muted),
+            ("guard", "🛡 Roblox-Schutz", ("aktiv" if roblox else "an (nur Roblox)") if guard else "aus",
+             GREEN if guard and roblox else (muted if guard else ORANGE)),
+            ("conn", "● Verbindung", "läuft" if run else "aus", GREEN if run else RED),
+            ("bot", "🤖 Discord-Bot", (bot.status if bot else "aus"),
+             GREEN if (bot and bot.running) else muted),
+        ]
+        v["running"] = run
+        fx = pl.fx
+        fxn = fx.describe() if fx.active else ""
+        fxn = fxn[:12] + "…" if len(fxn) > 13 else fxn
+        v["filters"] = [("🔒 Jugendfrei", bool(self.lock.get())), ("🛡 Roblox-Regeln", bool(self.rbx_rules.get())),
+                        ("🎙 Zensur Mikro", bool(self.lc_mic.get())), ("🎧 Zensur Spotify", bool(self.lc_app.get())),
+                        ("💬 Zensur Discord", bool(self.lc_dc.get())), (("✨ " + fxn) if fxn else "✨ Kein Effekt", bool(fxn)),
+                        ("🔇 Geräuschunterdrückung", bool(self.mic_ns.get()))]
+        p = self._dash_proc()
+        v["cpu"] = f"{p[0]:.1f} %" if p else "–"
+        v["ram"] = f"{p[1]:.0f} MB" if p else "–"
+        rings = [("Mikro", eng.mic_lc), ("Spotify", eng.app_ring), ("Discord", eng.dc_ring)]
+        on = [(nm, r) for nm, r in rings if getattr(r, "enabled", False)]
+        if on:
+            v["asr"] = " · ".join(f"{nm}: {r.status}" for nm, r in on)
+            bad = any(getattr(r, "slow", False) or getattr(r, "late", 0) or "Fehler" in str(r.status) for _, r in on)
+            v["asr_col"] = ORANGE if bad else GREEN
+        else:
+            v["asr"], v["asr_col"] = ("bereit (Modell geladen)" if getattr(core, "_WHISPER", None) else "aus"), muted
+        lv = float(eng.levels.get("out", 0.0)) if run else 0.0
+        v["level"] = min(1.0, lv)
+        db = 20 * np.log10(max(lv, 1e-6))
+        v["level_txt"] = "–∞ dB" if db < -90 else f"{db:+.1f} dB".replace("-", "−")
+        v["level_col"] = GREEN if db < -6 else (ORANGE if db < -1 else RED)
+        v["clips"] = int(getattr(eng, "clips", 0))
+        v["acts"] = self._act_lines(6)
+        return v
+
+    # ───────────── Seite: Übersicht ─────────────
+    def _dash_card(self, parent, title, r, c, cs=1):
+        T = self.T
+        box = RoundBox.make(parent, T["panel"], radius=16, pad=16)
+        box.grid(row=r, column=c, columnspan=cs, sticky="nsew", padx=(0 if c == 0 else 6, 0 if c + cs >= 3 else 6), pady=6)
+        self.lbl(box, title.upper(), 8, bold=True, muted=True, bg=T["panel"]).pack(anchor="w", pady=(0, 10))
+        return box
+
+    def _page_dash(self, page):
+        T = self.T
+        self.header(page, "Übersicht", "Alles Wichtige auf einen Blick – was läuft, was an ist und was zuletzt passiert ist.", "🏠")
+        area, inner = self.scroll_area(page)
+        area.pack(fill="both", expand=True)
+        g = tk.Frame(inner, bg=T["bg"])
+        g.pack(fill="x", padx=(0, 12))
+        for c in range(3):
+            g.columnconfigure(c, weight=1, uniform="dash")
+        dw = self._dw = {}
+        P = T["panel"]
+        # Jetzt läuft
+        box = self._dash_card(g, "Jetzt läuft", 0, 0, 2)
+        row = tk.Frame(box, bg=P)
+        row.pack(fill="x")
+        dw["cover"] = tk.Label(row, bg=P)
+        dw["cover"].pack(side="left", padx=(0, 16))
+        info = tk.Frame(row, bg=P)
+        info.pack(side="left", fill="both", expand=True)
+        dw["title"] = self.lbl(info, "", 14, bold=True, bg=P)
+        dw["title"].pack(anchor="w", fill="x")
+        dw["song_status"] = self.lbl(info, "", 9, muted=True, bg=P)
+        dw["song_status"].pack(anchor="w", pady=(2, 10))
+        pr = tk.Frame(info, bg=P)
+        pr.pack(fill="x")
+        dw["t_now"] = self.lbl(pr, "0:00", 8, muted=True, bg=P, width=5)
+        dw["t_now"].pack(side="left")
+        dw["prog"] = tk.Canvas(pr, height=8, bg=P, highlightthickness=0)
+        dw["prog"].pack(side="left", fill="x", expand=True, padx=6)
+        dw["t_len"] = self.lbl(pr, "0:00", 8, muted=True, bg=P, width=5, anchor="e")
+        dw["t_len"].pack(side="left")
+        ctl = tk.Frame(info, bg=P)
+        ctl.pack(anchor="w", pady=(10, 0))
+        self.btn(ctl, "⏮", self.prev_track, small=True, width=5).pack(side="left", padx=(0, 6))
+        dw["play"] = self.btn(ctl, "▶  Play", self.play_pause, accent=True, small=True, width=12)
+        dw["play"].pack(side="left", padx=(0, 6))
+        self.btn(ctl, "⏭  Weiter", lambda: self.next_track(False), small=True, width=11).pack(side="left")
+        # Status
+        box = self._dash_card(g, "Status", 0, 2)
+        dw["status"] = {}
+        for key, name, _, _ in self._dash_values()["status"]:
+            rr = tk.Frame(box, bg=P)
+            rr.pack(fill="x", pady=1)
+            self.lbl(rr, name, 9, muted=True, bg=P, width=14).pack(side="left")
+            if key == "conn":
+                dw["conn_btn"] = self.btn(rr, "Starten", self._dash_conn, small=True, width=9)
+                dw["conn_btn"].pack(side="right")
+            val = self.lbl(rr, "", 9, bold=True, bg=P)
+            val.pack(side="left", fill="x", expand=True)
+            dw["status"][key] = val
+        # Aktive Filter
+        box = self._dash_card(g, "Aktive Filter", 1, 0)
+        chips = tk.Frame(box, bg=P)
+        chips.pack(fill="x")
+        dw["chips"] = []
+        for i, (txt, on) in enumerate(self._dash_values()["filters"]):
+            ch = tk.Label(chips, text=txt, font=(FONT, 8), padx=7, pady=4, anchor="w")
+            ch.grid(row=i // 2, column=i % 2, columnspan=2 if i == 6 else 1, sticky="ew",
+                    padx=(0, 0 if i % 2 or i == 6 else 6), pady=3)
+            dw["chips"].append(ch)
+        chips.columnconfigure(0, weight=1)
+        chips.columnconfigure(1, weight=1)
+        # System
+        box = self._dash_card(g, "System", 1, 1)
+        for key, name in (("cpu", "CPU (CleanVC)"), ("ram", "RAM (CleanVC)"), ("asr", "Spracherkennung")):
+            rr = tk.Frame(box, bg=P)
+            rr.pack(fill="x", pady=1)
+            self.lbl(rr, name, 9, muted=True, bg=P, width=15).pack(side="left", anchor="n")
+            dw[key] = self.lbl(rr, "–", 9, bold=True, bg=P, wraplength=170, justify="left")
+            dw[key].pack(side="left", fill="x", expand=True)
+        rr = tk.Frame(box, bg=P)
+        rr.pack(fill="x", pady=(8, 0))
+        self.lbl(rr, "Pegel ins Kabel", 9, muted=True, bg=P).pack(side="left")
+        dw["level_txt"] = self.lbl(rr, "", 9, bold=True, bg=P, anchor="e")
+        dw["level_txt"].pack(side="right")
+        dw["level"] = tk.Canvas(box, height=8, bg=P, highlightthickness=0)
+        dw["level"].pack(fill="x", pady=(4, 0))
+        dw["clips"] = self.lbl(box, "", 8, muted=True, bg=P)
+        dw["clips"].pack(anchor="w", pady=(4, 0))
+        # Letzte Aktivitäten
+        box = self._dash_card(g, "Letzte Aktivitäten", 1, 2)
+        dw["acts"] = []
+        for _ in range(6):
+            rr = tk.Frame(box, bg=P)
+            rr.pack(fill="x", pady=1)
+            t = self.lbl(rr, "", 8, muted=True, bg=P, width=6)
+            t.pack(side="left", anchor="n")
+            m = self.lbl(rr, "", 8, bg=P, wraplength=210, justify="left")
+            m.pack(side="left", fill="x", expand=True)
+            dw["acts"].append((t, m))
+        box.bind("<Configure>", lambda e, ms=[m for _, m in dw["acts"]]:
+                 [m.config(wraplength=max(120, e.width - 60)) for m in ms], add="+")
+        # Schnellzugriff
+        box = self._dash_card(g, "Schnellzugriff", 2, 0, 3)
+        qr = tk.Frame(box, bg=P)
+        qr.pack(fill="x")
+        for txt, cmd in (("🎙  Mikro an/aus", lambda: self._handle("mic", None)),
+                         ("⏹  Alle Sounds stoppen", self.engine.sfx.stop),
+                         ("⧉  Mini-Player", self.toggle_mini),
+                         ("✏  Overlay bearbeiten", self.overlay_edit),
+                         ("🩺  Diagnose", lambda: self._rebuild_keep("diag")),
+                         ("🎚  Mischpult", lambda: self.show("mixer"))):
+            self.btn(qr, txt, cmd, small=True).pack(side="left", padx=(0, 8), pady=2)
+        self._dw_cover = object()
+        self._dash_apply(self._dash_values())
+
+    def _dash_conn(self):
+        self.toggle_engine()
+        self._dash_tick(once=True)
+
+    def _dash_apply(self, v):
+        T, dw = self.T, self._dw
+        P = T["panel"]
+        if v["path"] != self._dw_cover or not getattr(dw["cover"], "image", None):
+            img = self.cover_img(v["path"], 112, v["title"] if v["path"] else "♪")
+            if img:
+                dw["cover"].config(image=img)
+                dw["cover"].image = img
+            self._dw_cover = v["path"]
+        t = v["title"]
+        dw["title"].config(text=t[:46] + ("…" if len(t) > 46 else ""))
+        dw["song_status"].config(text=v["song_status"], fg=v["song_col"] or T["muted"])
+        dw["t_now"].config(text=v["t_now"])
+        dw["t_len"].config(text=v["t_len"])
+        cv = dw["prog"]
+        cv.delete("all")
+        w = max(20, cv.winfo_width())
+        cv.create_line(4, 4, w - 4, 4, fill=T["card"], width=5, capstyle="round")
+        if v["frac"] > 0:
+            cv.create_line(4, 4, 4 + (w - 8) * v["frac"], 4, fill=T["acc"], width=5, capstyle="round")
+        want = "⏸  Pause" if v["playing"] else "▶  Play"
+        if dw["play"]._text != want:
+            dw["play"].config(text=want)
+        for key, _, val, col in v["status"]:
+            dw["status"][key].config(text=val, fg=col or T["fg"])
+        want = "Stoppen" if v["running"] else "Starten"
+        if dw["conn_btn"]._text != want:
+            dw["conn_btn"].config(text=want)
+        for ch, (txt, on) in zip(dw["chips"], v["filters"]):
+            ch.config(text=txt, bg=_mix(P, GREEN, 0.20) if on else T["card"], fg=T["fg"] if on else T["muted"])
+        dw["cpu"].config(text=v["cpu"])
+        dw["ram"].config(text=v["ram"])
+        dw["asr"].config(text=v["asr"], fg=v["asr_col"] or T["fg"])
+        dw["level_txt"].config(text=v["level_txt"], fg=v["level_col"] if v["running"] else T["muted"])
+        cv = dw["level"]
+        cv.delete("all")
+        w = max(20, cv.winfo_width())
+        cv.create_rectangle(0, 0, w, 8, fill=T["card"], width=0)
+        if v["level"] > 0:
+            cv.create_rectangle(0, 0, int(w * v["level"]), 8, fill=v["level_col"], width=0)
+        dw["clips"].config(text=("Verbindung aus – kein Pegel" if not v["running"] else
+                                 (f"Übersteuert: {v['clips']}× (Mischpult zeigt mehr)" if v["clips"] else "Kein Übersteuern")),
+                           fg=RED if v["running"] and v["clips"] else T["muted"])
+        acts = v["acts"]
+        for k, (tl, ml) in enumerate(dw["acts"]):
+            if k < len(acts):
+                tl.config(text=acts[k][0])
+                txt = acts[k][1]
+                ml.config(text=txt[:64] + ("…" if len(txt) > 64 else ""), fg=T["fg"] if k == 0 else T["muted"])
+            else:
+                tl.config(text="")
+                ml.config(text="Noch nichts passiert." if k == 0 and not acts else "", fg=T["muted"])
+
+    def _dash_tick(self, once=False):
+        """Übersicht alle 500 ms auffrischen – nur solange sie sichtbar ist."""
+        if not once:
+            self._dash_job = None
+        if self.page != "dash" or not getattr(self, "_dw", None):
+            return
+        try:
+            if self._dw["title"].winfo_exists():
+                self._dash_apply(self._dash_values())
+        except (tk.TclError, AttributeError, KeyError):
+            _log.debug("Übersicht", exc_info=True)
+        if not once:
+            self._dash_job = self.after(500, self._dash_tick)
+
+    # ───────────── Taskleisten-Symbol (pystray, eigener Thread -> nur über self.hotq) ─────────────
+    def _tray_actions(self):
+        """(Text, Befehl für self.hotq) – None = Trennlinie."""
+        return [("Öffnen", "show"), ("Play / Pause", "play"), ("Nächster Song", "next"), ("Mikro an/aus", "mic"),
+                None, ("Beenden", "tray_quit")]
+
+    def _tray_fire(self, cmd):
+        self.hotq.put((cmd, None))       # nie direkt an Tk – der Tk-Thread holt es in _poll ab
+
+    def _tray_image(self):
+        ico = os.path.join(BASE_DIR, "CleanVC.ico")
+        try:
+            if os.path.exists(ico):
+                return Image.open(ico).convert("RGBA").resize((64, 64))
+        except Exception:
+            _log.debug("ignoriert", exc_info=True)
+        im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.ellipse([2, 2, 62, 62], fill=(29, 185, 84, 255))
+        d.ellipse([16, 36, 30, 48], fill="black")         # Note
+        d.rectangle([27, 14, 31, 42], fill="black")
+        d.polygon([(31, 14), (46, 20), (46, 26), (31, 21)], fill="black")
+        return im
+
+    def _tray_start(self):
+        if self.tray is not None or Image is None:
+            return
+        try:
+            import pystray
+        except Exception:
+            return                                         # Paket fehlt -> kein Symbol, still
+        try:
+            items = []
+            for a in self._tray_actions():
+                if a is None:
+                    items.append(pystray.Menu.SEPARATOR)
+                else:
+                    items.append(pystray.MenuItem(a[0], (lambda c: lambda icon, item: self._tray_fire(c))(a[1]),
+                                                  default=a[1] == "show"))
+            self.tray = pystray.Icon("CleanVC", self._tray_image(), "CleanVC", pystray.Menu(*items))
+            threading.Thread(target=self.tray.run, daemon=True, name="tray").start()
+        except Exception:
+            _log.warning("Taskleisten-Symbol konnte nicht starten", exc_info=True)
+            self.tray = None
+
+    def _tray_stop(self):
+        t, self.tray = getattr(self, "tray", None), None
+        if t is not None:
+            try:
+                t.stop()
+            except Exception:
+                _log.debug("ignoriert", exc_info=True)
+
+    def _dash_shutdown(self):
+        """Beim echten Beenden/Neustart: Taskleisten-Symbol weg, Übersicht-Takt stoppen."""
+        self._tray_stop()
+        job, self._dash_job = getattr(self, "_dash_job", None), None
+        if job:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                _log.debug("ignoriert", exc_info=True)
+
+    def _tray_notify(self, msg):
+        t = getattr(self, "tray", None)
+        if t is None or not getattr(t, "HAS_NOTIFICATION", True):
+            return False
+        try:
+            t.notify(msg, "CleanVC")
+            return True
+        except Exception:
+            _log.debug("ignoriert", exc_info=True)
+            return False
+
+    def _tray_hide(self):
+        """Schließen-Knopf: bei Einstellung "in die Taskleiste" nur verstecken. True = versteckt."""
+        if not (self.tray_close.get() and getattr(self, "tray", None) is not None):
+            return False
+        self._save()
+        self.withdraw()
+        if not self.cfg.get("tray_hint"):
+            self.cfg["tray_hint"] = True
+            self._tray_notify("CleanVC läuft unten rechts weiter. Rechtsklick auf das Symbol → Beenden.")
+        return True
+
+    def _quit_app(self):
+        self._really_quit = True
+        self._close()
+
+    def _is_foreground(self):
+        try:
+            if self.state() in ("iconic", "withdrawn"):
+                return False
+            if sys.platform == "win32":
+                import ctypes
+                u = ctypes.windll.user32
+                fg = u.GetForegroundWindow()
+                own = int(self.wm_frame(), 16)
+                return fg == own or u.GetAncestor(fg, 3) == own      # 3 = GA_ROOTOWNER (auch eigene Dialoge)
+            return self.focus_displayof() is not None
+        except Exception:
+            return True
+
+    def _notify_bg(self, cmd, arg):
+        """Kleine Windows-Benachrichtigung, wenn CleanVC gerade nicht vorne ist."""
+        if cmd not in ("yt_done", "update_done") or self._is_foreground():
+            return
+        now = time.time()
+        if cmd == "yt_done":
+            if now - self._tray_last_note < 10:          # Playlist-Download: nicht bei jedem Song melden
+                return
+            msg = "⬇ Download fertig: " + str(arg[1])[:80]
+        else:
+            msg = f"🔄 Update auf Version {arg.get('version', '?')} installiert."
+        if self._tray_notify(msg):
+            self._tray_last_note = now
 
     # ═════════════════════════════ Hotkeys & Update-Schleife ═════════════════════════════
     KEY_ACTIONS = [("play", "Play / Pause", "f9"), ("next", "Nächster Song", "f10"), ("prev", "Vorheriger Song", "f7"),
@@ -5905,6 +6325,7 @@ class App(tk.Tk):
         self.after(60, self._poll)
 
     def _handle(self, cmd, arg):
+        self._notify_bg(cmd, arg)
         if cmd == "mic":
             self.mic_on.set(not self.mic_on.get())
             self.engine.mic_on = self.mic_on.get()
@@ -6016,6 +6437,8 @@ class App(tk.Tk):
             self._restart_app()
         elif cmd == "noop":
             pass
+        elif cmd == "tray_quit":
+            self._quit_app()
         elif cmd == "rerendered":
             if 0 <= self.current < len(self.playlist) and self.playlist[self.current] == arg and self.player.playing:
                 frac = self.player.pos / max(1, self.player.length)     # laufenden Song an gleicher Stelle neu laden
@@ -6166,6 +6589,9 @@ class App(tk.Tk):
             self._app_ui_state()
 
     def _close(self):
+        if not self._really_quit and self._tray_hide():
+            return                    # nur in die Taskleiste versteckt
+        self._dash_shutdown()
         _update_confirmed()           # sauber gestartet und geschlossen -> Update hat funktioniert
         if getattr(self, "ovm", None):
             self.ovm.save()

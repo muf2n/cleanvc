@@ -810,7 +810,7 @@ class App(tk.Tk):
         self.cfg = {}
         try:
             with open(CONFIG, encoding="utf-8") as f:
-                self.cfg = json.load(f)
+                self.cfg = core.load_config_dict(f)        # kein Dict -> {}, Infinity/NaN entfernt
         except Exception:
             _log.debug("ignoriert", exc_info=True)
         self.player = Player()
@@ -3086,14 +3086,19 @@ class App(tk.Tk):
         return vis if vis else list(range(len(self.playlist)))
 
     def _remote_cover(self, i):
+        """Laeuft im HTTP-Thread: KEIN Tk-Zugriff, nur die in _remote_state vorberechnete Liste lesen."""
         try:
-            vis = self._remote_vis()
-            return core._cover_file(self.playlist[vis[int(i)]])
+            covers = getattr(self, "_remote_covers", None) or ()
+            i = int(i)
+            return covers[i] if 0 <= i < len(covers) else None
         except Exception:
             return None
 
     def _remote_state(self):
+        import hashlib
         vis = self._remote_vis()
+        paths = [self.playlist[k] for k in vis]
+        self._remote_covers = tuple(core._cover_file(p) for p in paths)   # fuer _remote_cover (HTTP-Thread)
         cur = vis.index(self.current) if self.current in vis else -1
         songs = [dict(n=os.path.splitext(os.path.basename(self.playlist[k]))[0][:60],
                       locked=bool(self.lock.get() and self._is_explicit(k)),
@@ -3103,7 +3108,7 @@ class App(tk.Tk):
         sounds = [x["name"][:30] for x in self.sounds]
         pl = self.player
         st = dict(title=title, playing=bool(pl.playing), vol=int(self.vol_music.get()), cur=cur,
-                  songs=songs, sounds=sounds, sig=f"{len(vis)}-{len(sounds)}-{self.view}",
+                  songs=songs, sounds=sounds, sig=hashlib.sha1(json.dumps([paths, len(sounds), self.view or ""], default=str).encode("utf-8")).hexdigest()[:12],
                   pos=round(pl.song_time(), 1) if pl.data is not None else 0,
                   len=round(pl.t0 + pl.length / SR, 1) if pl.data is not None else 0,
                   mic=bool(self.mic_on.get()), shuffle=bool(self.shuffle.get()), loop=bool(self.loop.get()),
@@ -3178,12 +3183,9 @@ class App(tk.Tk):
         if hasattr(self, "game_lbl") and self.game_lbl.winfo_exists():
             self.game_lbl.config(text=self._game_text(), fg=self.T["fg"] if g else self.T["muted"])
         prof = self.game_profiles().get(self._game_text()) if g else None
-        if g and (not old or old.get("detail") != g.get("detail") or old.get("game") != g.get("game")):
-            self.status_txt.set("Erkannt: " + self._game_text())
-            if prof:
-                self.apply_game_profile(self._game_text(), auto=True)     # 🎮 Spiel-Profil laden
-        self._refresh_game_profiles()
-        # Ziel automatisch auf Roblox stellen, sobald Roblox laeuft (ausser das Spiel-Profil sagt etwas anderes)
+        # 1) ZUERST Ziel automatisch auf Roblox stellen (ausser das Spiel-Profil sagt etwas anderes).
+        #    Erst danach das Profil anwenden – sonst speichert _switch_target die Profil-Lautstaerke
+        #    ins Discord-Profil und das Roblox-Profil ueberschreibt sie wieder.
         if g and g["game"] == "Roblox" and self.game_auto.get() and self.target.get() != "roblox" \
                 and not (prof or {}).get("target"):
             self.target.set("roblox")
@@ -3191,6 +3193,12 @@ class App(tk.Tk):
             self.status_txt.set("🎮 Roblox erkannt – Einstellungen für Roblox geladen")
             self._build_ui()
             self.show(self.page)
+        # 2) dann das Spiel-Profil
+        if g and (not old or old.get("detail") != g.get("detail") or old.get("game") != g.get("game")):
+            self.status_txt.set("Erkannt: " + self._game_text())
+            if prof:
+                self.apply_game_profile(self._game_text(), auto=True)     # 🎮 Spiel-Profil laden
+        self._refresh_game_profiles()
 
     RBX_MAX_VOL = 60
 
@@ -7553,6 +7561,21 @@ class App(tk.Tk):
         self._ask_key("Push-to-Talk-Taste", done)
 
     def _poll(self):
+        """Haupt-Takt (60 ms). Ein Fehler in einem Teil darf die Neuplanung NIE verhindern (sonst haengt die App)."""
+        try:
+            self._poll_body()
+        except Exception:
+            now = time.time()
+            if now - getattr(self, "_poll_err_t", 0.0) > 30:          # Log nicht alle 60 ms fluten
+                self._poll_err_t = now
+                _log.warning("Fehler im Haupt-Takt", exc_info=True)
+        finally:
+            try:
+                self.after(60, self._poll)
+            except tk.TclError:
+                pass                # Fenster schon zu
+
+    def _poll_body(self):
         T = self.T
         while not self.hotq.empty():
             cmd, arg = self.hotq.get()
@@ -7586,7 +7609,8 @@ class App(tk.Tk):
         if getattr(self, "_tick", 0) % 20 == 0:
             self._presence_tick()
         self._tick = getattr(self, "_tick", 0) + 1
-        if getattr(self, "_remote_cache", None) is not None and self.remote.httpd and (self._tick % 8 == 0 or not self._remote_cache["v"]):
+        rem = getattr(self, "remote", None)
+        if getattr(self, "_remote_cache", None) is not None and rem is not None and rem.httpd and (self._tick % 8 == 0 or not self._remote_cache["v"]):
             try:
                 self._remote_cache["v"] = self._remote_state()
             except Exception:
@@ -7645,7 +7669,6 @@ class App(tk.Tk):
                 self._mic_studio_tick()
         except tk.TclError:
             pass
-        self.after(60, self._poll)
 
     def _handle(self, cmd, arg):
         self._notify_bg(cmd, arg)
@@ -7679,6 +7702,8 @@ class App(tk.Tk):
             self.status_txt.set("🩺 Diagnose fertig – " + (f"{bad} Hinweis(e)" if bad else "alles in Ordnung"))
         elif cmd == "wish":
             extras.wish_received(self, arg)
+        elif cmd == "wish_owner":
+            extras.wish_owner_learned(self, arg)
         elif cmd == "join":
             if self.join_on.get():
                 self._play_join_sound(arg)

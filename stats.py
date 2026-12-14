@@ -38,8 +38,8 @@ def _empty():
 def _num(v, default=0):
     try:
         v = float(v)
-        return v if v == v and v >= 0 else default      # NaN / negativ -> Standard
-    except (TypeError, ValueError):
+        return v if v == v and 0 <= v < float("inf") else default      # NaN / Infinity / negativ -> Standard
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

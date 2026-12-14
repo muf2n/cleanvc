@@ -1,12 +1,12 @@
 {
- "version": "4.4.0",
- "notes": "🌐 English / Sprachwahl (Einstellungen → Design) · 🎵 Songs per Name/Playlist laden jetzt die Original-Version (kein KI-Cover, kein Sped-up, keine Clean-Version) – CleanVC zensiert selbst · 🐞 Doppelklick startet einen Song nicht mehr doppelt.",
+ "version": "4.4.1",
+ "notes": "⚡ Selbst ausgewählte Songs starten jetzt sofort (kein Crossfade). Der weiche Übergang gibt's nur noch, wenn der nächste Song automatisch kommt.",
  "files": {
   "cleanvc.py": "3571064b61944266fb997d51f259a6fc95b231190747741711ae931a7e62dc09",
-  "cvapp.py": "e8f54ab98437675e5b4f84ecc73896534711eaba8d9de463501a1911842670a5",
+  "cvapp.py": "ca4f90f1c375e886e39e4787e18e3f6a45900baa2ef77de846e69338ac0c9b95",
   "cvlog.py": "1cd5c05addda1b2963a8c852ac54dd48718370dcd036d7419e067bc2afcb7d85",
   "diagnose.py": "dd410be1d93b0d5e084be304b10f59a1019bc6a2f063a2987de8c000f40583bb",
-  "core.py": "b75a6a4cad82ffd917fdd1011d733573b72db2728d4e54b8bacd34da0d135c01",
+  "core.py": "cab252a8522c5fa5a1cd6ed882ec86ced67d1d4d30d99b37794dccba353377d5",
   "extras.py": "f2e5f3f94ec542903ebb2ec1cf5208a273e7502d0df9f14fb292c6ad492e1594",
   "stats.py": "43c516eeda8db4cfad919976dfab30faafb5b59af52bd9e05c386200b0e92f91",
   "assistant.py": "c899f45742f366ee314f5acf2555408abd172306558ff59ef8f787ec7820b16b",

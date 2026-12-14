@@ -66,7 +66,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.4.0"
+VERSION = "4.4.1"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -2170,7 +2170,7 @@ class Player:
         while len(self.cache) > 3:
             self.cache.pop(next(iter(self.cache)))
 
-    def _install(self, data, pos, end_at, token):
+    def _install(self, data, pos, end_at, token, xfade=False):
         n = min(len(data) - pos, int(0.03 * SR))
         if n > 1:  # 30 ms einblenden
             data = data.copy()
@@ -2178,7 +2178,7 @@ class Player:
         with self.lock:
             if token != self.token:
                 return False
-            if (self.crossfade > 0 and self.data is not None and self.playing and not self.ended
+            if (xfade and self.crossfade > 0 and self.data is not None and self.playing and not self.ended
                     and (self.end_at or len(self.data)) - self.pos > SR // 2):
                 total = int(self.crossfade * SR)
                 self.xf = [self.data, self.pos, self.end_at or len(self.data), total, total]
@@ -2191,13 +2191,14 @@ class Player:
             self.playing = True
         return True
 
-    def load(self, path, start=0.0, end=0.0, alt_path=None):
+    def load(self, path, start=0.0, end=0.0, alt_path=None, xfade=False):
         """Startet einen Song so schnell wie moeglich (die ersten Sekunden zuerst, der Rest laedt nach).
-        alt_path: Original eines zensierten Songs -> laeuft synchron fuer deine Kopfhoerer mit."""
+        alt_path: Original eines zensierten Songs -> laeuft synchron fuer deine Kopfhoerer mit.
+        xfade: nur beim automatischen Weiterspielen weich ueberblenden – selbst gewaehlte Songs starten sofort."""
         with self.lock:
             self.token += 1
             token = self.token
-            if self.playing and self.crossfade <= 0:
+            if self.playing and not (xfade and self.crossfade > 0):
                 self.fade_out = True  # alten Song kurz ausblenden statt abzuhacken
             self.alt = None
             self.full = False
@@ -2209,7 +2210,7 @@ class Player:
             araw, asr = self._decode(alt_path)
             alt = self._resample(araw, asr)
             n = min(len(data), len(alt))
-            ok = self._install(data[:n], min(int(start * SR), n - 1), end_at, token)
+            ok = self._install(data[:n], min(int(start * SR), n - 1), end_at, token, xfade)
             self.full = True
             if ok:
                 with self.lock:
@@ -2220,11 +2221,11 @@ class Player:
         if path in self.cache:
             data = self.cache[path]
             self.full = True
-            return self._install(data, min(int(start * SR), len(data) - 1), end_at, token)
+            return self._install(data, min(int(start * SR), len(data) - 1), end_at, token, xfade)
         raw, sr = self._decode(path)
         if sr == SR:
             self.full = True
-            return self._install(np.ascontiguousarray(raw), min(int(start * SR), len(raw) - 1), end_at, token)
+            return self._install(np.ascontiguousarray(raw), min(int(start * SR), len(raw) - 1), end_at, token, xfade)
         # erst ein kurzes Stueck ab Startpunkt umrechnen und sofort abspielen ...
         g = np.gcd(sr, SR)
         up, down = SR // g, sr // g
@@ -2232,7 +2233,7 @@ class Player:
         a = (int(start * sr) // down) * down
         b = min(len(raw), a + down * max(1, int(8 * sr / down)))
         head = self._resample(raw[a:min(len(raw), b + pad)], sr)[:(b - a) * up // down]
-        if not self._install(head, 0, max(0, end_at - a * up // down) if end_at else 0, token):
+        if not self._install(head, 0, max(0, end_at - a * up // down) if end_at else 0, token, xfade):
             return False
         self.t0 = a / sr
         # ... dann den Rest im Hintergrund dranhaengen

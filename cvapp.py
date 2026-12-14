@@ -6477,7 +6477,7 @@ class App(tk.Tk):
             self._render_songs()
             self._save()
 
-    def play_index(self, i, ask=True):
+    def play_index(self, i, ask=True, xfade=False):
         if not (0 <= i < len(self.playlist)):
             return
         # Doppelklick / doppelt ausgeloest: derselbe Song innerhalb kurzer Zeit -> nur einmal starten
@@ -6493,7 +6493,7 @@ class App(tk.Tk):
         if self.lock.get() and self._is_explicit(i):
             alt = next((k for k, p in enumerate(self.playlist) if (self.checks.get(p) or {}).get("source") == path), None)
             if alt is not None:
-                return self.play_index(alt, ask)   # automatisch die zensierte Version
+                return self.play_index(alt, ask, xfade)   # automatisch die zensierte Version
             self.status_txt.set("🔒 Gesperrt: " + why + (" – wird gerade zensiert …" if path in self.censoring else " – tipp: „🧼 Zensieren“"))
             return
         if ask and self._is_explicit(i):
@@ -6516,7 +6516,7 @@ class App(tk.Tk):
                 if req != self._play_req:
                     return
                 try:
-                    if self.player.load(path, st, en, alt_path=src):
+                    if self.player.load(path, st, en, alt_path=src, xfade=xfade):
                         self.hotq.put(("loaded", path))
                     if nxt and req == self._play_req:
                         self.player.preload(nxt)
@@ -6591,7 +6591,7 @@ class App(tk.Tk):
         i = self._next_index(auto)
         if i is None:
             return
-        self.play_index(i, ask=not auto)
+        self.play_index(i, ask=not auto, xfade=auto)   # Crossfade nur automatisch, selbst gewaehlt = sofort
         if had_q:
             self._render_songs()
 

@@ -1117,7 +1117,8 @@ class App(tk.Tk):
         self.main = tk.Frame(body, bg=T["bg"])
         self.main.pack(side="left", fill="both", expand=True)
         self.pages = {}
-        for name, fn in [("music", self._page_music), ("sounds", self._page_sounds), ("mic", self._page_mic),
+        for name, fn in [("music", self._page_music), ("sounds", self._page_sounds), ("mixer", self._page_mixer),
+                         ("mic", self._page_mic),
                          ("app", self._page_app), ("settings", self._page_settings)]:
             f = tk.Frame(self.main, bg=T["bg"])
             fn(f)
@@ -1138,6 +1139,8 @@ class App(tk.Tk):
             if not on:
                 b.kind = "ghost"
             b.draw()
+        if name == "mixer" and not getattr(self, "_mix_job", None):
+            self._mixer_tick()       # Pegelanzeige laeuft nur, solange das Mischpult offen ist
 
     def _build_sidebar(self, body):
         T = self.T
@@ -1156,7 +1159,8 @@ class App(tk.Tk):
         self.lbl(tt, f"Version {VERSION}", 7, muted=True, bg=T["side"]).pack(anchor="w")
         self.lbl(sb, "MENÜ", 7, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=22, pady=(0, 6))
         self.nav = {}
-        for key, txt in [("music", "🎵    Musik"), ("sounds", "🔊    Soundboard"), ("mic", "🎙    Mikrofon"),
+        for key, txt in [("music", "🎵    Musik"), ("sounds", "🔊    Soundboard"), ("mixer", "🎚    Mischpult"),
+                         ("mic", "🎙    Mikrofon"),
                          ("app", "🎧    App-Sound"), ("settings", "⚙    Einstellungen")]:
             b = RButton(sb, txt, lambda k=key: self.show(k), T, kind="ghost", fill_x=True, anchor="w", font_size=10,
                         fg=T["muted"])
@@ -3446,6 +3450,172 @@ class App(tk.Tk):
         Slider(f, var, maxv, lambda v: cb(float(v)), T, length=length, minv=minv).pack(side="left")
         val.pack(side="left", padx=(6, 0))
         return f
+
+    # ═════════════════════════════ Mischpult ═════════════════════════════
+    MIX_DB_MIN = -48.0       # unterstes Ende der Pegelanzeige (dBFS)
+
+    def _mixer_channels(self):
+        """(Schluessel, Name, Variable, Maximum, Funktion zum Uebernehmen) – nutzt die vorhandenen Regler."""
+        def music(v):
+            if self._guard_on() and v > self.RBX_MAX_VOL:
+                v = self.RBX_MAX_VOL
+                self.after_idle(lambda: self.vol_music.set(self.RBX_MAX_VOL))
+                self.status_txt.set(f"🛡 Roblox-Schutz: Musik im Roblox-Modus höchstens {self.RBX_MAX_VOL} %")
+            self.player.volume = v / 100
+        return [("mic", "🎙 Mikrofon", self.vol_mic, 200, lambda v: setattr(self.engine, "mic_gain", v / 100 * 1.5)),
+                ("music", "🎵 Musik", self.vol_music, 200, music),
+                ("sfx", "🔊 Soundboard", self.vol_sfx, 100, lambda v: setattr(self.engine.sfx, "volume", v / 100)),
+                ("app", "🎧 App-Sound", self.vol_app, 100, lambda v: setattr(self.engine, "app_vol", v / 100)),
+                ("dc", "💬 Discord-Call", self.vol_dc, 200, lambda v: setattr(self.engine, "dc_vol", v / 100))]
+
+    def _mixer_fader(self, parent, var, maxv, cb, height):
+        """Senkrechter Lautstaerke-Schieber (oben = laut)."""
+        T = self.T
+        cv = tk.Canvas(parent, width=38, height=height, bg=parent["bg"], highlightthickness=0, cursor="hand2")
+        pad = 10
+
+        def draw(*a):
+            try:
+                cv.delete("all")
+                h = int(cv["height"])
+                frac = min(1, max(0, var.get() / maxv))
+                y = h - pad - (h - 2 * pad) * frac
+                cv.create_line(19, pad, 19, h - pad, fill=T["card"], width=6, capstyle="round")
+                cv.create_line(19, h - pad, 19, y, fill=T["acc"], width=6, capstyle="round")
+                y100 = h - pad - (h - 2 * pad) * min(1, 100 / maxv)   # Markierung bei 100 %
+                cv.create_line(8, y100, 13, y100, fill=T["muted"])
+                cv.create_line(25, y100, 30, y100, fill=T["muted"])
+                rrect(cv, 5, y - 8, 33, y + 8, 6, fill=T["fg"], outline="")
+                cv.create_line(10, y, 28, y, fill=T["panel"], width=2)
+            except tk.TclError:
+                pass
+
+        def put(v):
+            v = min(maxv, max(0, v))
+            var.set(v)
+            cb(float(v))
+
+        def at(e):
+            h = int(cv["height"])
+            put((1 - (e.y - pad) / max(1, h - 2 * pad)) * maxv)
+        cv.bind("<Button-1>", at)
+        cv.bind("<B1-Motion>", at)
+        cv.bind("<Double-Button-1>", lambda e: put(100))            # Doppelklick = 100 %
+        cv.bind("<MouseWheel>", lambda e: put(var.get() + (2 if e.delta > 0 else -2)))
+        cv.bind("<Button-4>", lambda e: put(var.get() + 2))
+        cv.bind("<Button-5>", lambda e: put(var.get() - 2))
+        tid = var.trace_add("write", draw)
+        cv.bind("<Destroy>", lambda e: (var.trace_remove("write", tid) if e.widget is cv else None))
+        draw()
+        return cv
+
+    def _page_mixer(self, page):
+        T = self.T
+        self.header(page, "Mischpult", "Alle Quellen auf einen Blick: wie laut sie sind und wie viel davon ins Kabel geht.", "🎚")
+        row = tk.Frame(page, bg=T["bg"])
+        row.pack(fill="x")
+        H = 230
+        self._mix_meters, self._mix_mute_btn = {}, {}
+        chans = self._mixer_channels() + [("out", "🔌 Ins Kabel", None, 0, None)]
+        for i, (key, name, var, maxv, cb) in enumerate(chans):
+            last = key == "out"
+            card = RoundBox.make(row, _mix(T["panel"], T["acc"], 0.10) if last else T["panel"], radius=16, pad=10)
+            card.shell.configure(width=120)       # schmal anfangen, Restplatz gleichmaessig verteilen
+            card.pack(side="left", anchor="n", fill="x", expand=True, padx=(12 if last else 0, 0 if last else 8))
+            bg = card["bg"]
+            self.lbl(card, name, 9, bold=True, bg=bg, anchor="center").pack(fill="x")
+            mid = tk.Frame(card, bg=bg)
+            mid.pack(pady=(8, 4))
+            m = tk.Canvas(mid, width=46, height=H, bg=bg, highlightthickness=0)
+            m.pack(side="left")
+            self._mix_meters[key] = m
+            if var is not None:
+                self._mixer_fader(mid, var, maxv, cb, H).pack(side="left", padx=(4, 0))
+                val = self.lbl(card, f"{int(var.get())} %", 9, muted=True, bg=bg, anchor="center")
+                val.pack(fill="x")
+                t2 = var.trace_add("write", lambda *a, v=var, l=val: l.config(text=f"{int(v.get())} %")
+                                   if l.winfo_exists() else None)
+                val.bind("<Destroy>", lambda e, v=var, t=t2, l=val: (v.trace_remove("write", t) if e.widget is l else None))
+                b = RButton(card, "M", lambda k=key: self._mixer_mute(k), T, small=True, width=5)
+                b.pack(pady=(6, 0))
+                self._mix_mute_btn[key] = b
+            else:
+                self._mix_db = self.lbl(card, "–∞ dB", 9, muted=True, bg=bg, anchor="center")
+                self._mix_db.pack(fill="x")
+                self._mix_clip_lbl = self.lbl(card, "Clipping: 0×", 9, bold=True, bg=bg, anchor="center")
+                self._mix_clip_lbl.pack(fill="x", pady=(4, 0))
+                self.btn(card, "zurücksetzen", self._mixer_clip_reset, small=True).pack(pady=(6, 0))
+        self._mixer_paint_mutes()
+        self._mix_conn = self.lbl(page, "", 9, muted=True)
+        self._mix_conn.pack(anchor="w", pady=(14, 0))
+        self.lbl(page, "Grün = alles gut  ·  Gelb ab −6 dB = laut  ·  Rot ab −1 dB = zu laut (wird abgeschnitten).  "
+                       "„M“ = stumm fürs Kabel – du selbst hörst es weiter.  Doppelklick auf einen Schieber = 100 %.",
+                 8, muted=True, wraplength=900, justify="left").pack(anchor="w", pady=(4, 0))
+        self.lbl(page, "ℹ Roblox und Discord bekommen dieselbe Mischung – für getrennte Mischungen bräuchte es "
+                       "ein zweites virtuelles Kabel.", 9, bg=T["bg"], fg=ORANGE, wraplength=900,
+                 justify="left").pack(anchor="w", pady=(10, 0))
+
+    def _mixer_mute(self, key):
+        self.engine.mute[key] = not self.engine.mute.get(key, False)
+        self._mixer_paint_mutes()
+
+    def _mixer_paint_mutes(self):
+        for k, b in getattr(self, "_mix_mute_btn", {}).items():
+            try:
+                on = self.engine.mute.get(k, False)
+                b.kind = "danger" if on else "normal"
+                b.draw()
+            except tk.TclError:
+                pass
+
+    def _mixer_clip_reset(self):
+        self.engine.clips = 0
+        self._mixer_tick(once=True)
+
+    def _mixer_draw_meter(self, cv, peak, dim=False):
+        T = self.T
+        cv.delete("all")
+        H, x0, x1 = int(cv["height"]), 26, 42
+        lo = self.MIX_DB_MIN
+        db = 20 * np.log10(max(peak, 1e-6))
+
+        def y(d):
+            return H - 2 - (H - 4) * (min(0.0, max(lo, d)) - lo) / -lo
+        cv.create_rectangle(x0, 2, x1, H - 2, fill=T["card"], width=0)
+        top = y(db)
+        for a, b, col in ((lo, -6.0, GREEN), (-6.0, -1.0, ORANGE), (-1.0, 0.0, RED)):
+            if db > a:
+                c = _mix(col, T["panel"], 0.6) if dim else col
+                cv.create_rectangle(x0, max(top, y(b)), x1, y(a), fill=c, width=0)
+        for d in (0, -6, -12, -24, -36):
+            yy = y(d)
+            cv.create_line(x0 - 4, yy, x0 - 1, yy, fill=T["muted"])
+            cv.create_text(x0 - 6, yy, text=str(d), fill=T["muted"], font=(FONT, 7), anchor="e")
+        return db
+
+    def _mixer_tick(self, once=False):
+        """Pegel ~15x pro Sekunde neu zeichnen – nur solange das Mischpult sichtbar ist."""
+        if not once:
+            self._mix_job = None
+        if self.page != "mixer":
+            return
+        try:
+            run = self.engine.running
+            lv, mu = self.engine.levels, self.engine.mute
+            for k, cv in self._mix_meters.items():
+                if not cv.winfo_exists():
+                    continue
+                db = self._mixer_draw_meter(cv, lv.get(k, 0.0) if run else 0.0, dim=mu.get(k, False))
+                if k == "out":
+                    self._mix_db.config(text="–∞ dB" if db < -90 else f"{db:+.1f} dB".replace("-", "−"))
+                    n = self.engine.clips
+                    self._mix_clip_lbl.config(text=f"Clipping: {n}×", fg=RED if n else GREEN)
+            self._mix_conn.config(text="" if run else "● Verbindung aus – starte die Verbindung, dann bewegen sich die Pegel.",
+                                  fg=RED)
+        except (tk.TclError, AttributeError):
+            pass
+        if not once:
+            self._mix_job = self.after(66, self._mixer_tick)
 
     def _page_settings(self, page):
         T = self.T

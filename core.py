@@ -1435,6 +1435,14 @@ class MicProcessor:
         return x
 
 
+LEVEL_FALL = 0.8      # Pegelanzeige: Spitze faellt pro Block auf 80 % (Anzeige laeuft ~15x/s, Bloecke ~47x/s)
+
+
+def _blk_peak(x):
+    """Spitzenwert eines Blocks (billig, fuer die Pegelanzeige)."""
+    return float(np.abs(x).max()) if np.size(x) else 0.0
+
+
 class Engine:
     def __init__(self, player, fx):
         self.player, self.fx = player, fx
@@ -1468,6 +1476,10 @@ class Engine:
         self.ptt_down = False
         self.preview = SfxPlayer()  # Vorhoeren beim Schneiden: nur Kopfhoerer, nicht Roblox
         self.peak = 0.0
+        # Mischpult: Spitzenpegel pro Quelle (faellt langsam ab) und Stummschalten pro Kanal (nur fuers Kabel)
+        self.levels = {"mic": 0.0, "music": 0.0, "sfx": 0.0, "app": 0.0, "dc": 0.0, "out": 0.0}
+        self.mute = {"mic": False, "music": False, "sfx": False, "app": False, "dc": False}
+        self.clips = 0                # wie oft die Summe vor dem Limiter ueber 1.0 lag (Bloecke)
         self.streams = []
         self.out_ch = 2
         self.mon_ch = 2
@@ -1530,6 +1542,11 @@ class Engine:
                 self.mic_lc.write(np.repeat(v[:, None], 2, axis=1))
                 v = self.mic_lc.read(frames, SR)[:, 0].copy()
                 talk = float(np.sqrt(np.mean(v ** 2))) / max(0.1, self.mic_gain)
+            lv, mu = self.levels, self.mute
+            lv["mic"] = max(_blk_peak(v), lv["mic"] * LEVEL_FALL)
+            if mu["mic"]:
+                v = v * 0
+                talk = 0.0            # stummes Mikro duckt die Musik nicht
             self.player.last_dry = None
             self.player.alt_dry = None
             m = self.player.render(frames)
@@ -1555,19 +1572,38 @@ class Engine:
             elif self.boost == 2:
                 m = self.comp2.process(m)
                 m = np.tanh(m * 1.15) / np.tanh(1.15)  # weiche Saettigung: deutlich lauter, ohne hartes Knacken
+            lv["music"] = max(_blk_peak(m), lv["music"] * LEVEL_FALL)
+            if mu["music"]:
+                m = m * 0
             self.sfx_last = self.sfx.render(frames)
-            m = m + self.sfx_last
+            lv["sfx"] = max(_blk_peak(self.sfx_last), lv["sfx"] * LEVEL_FALL)
+            if not mu["sfx"]:
+                m = m + self.sfx_last     # Kopfhoerer bekommen sfx_last trotzdem (Mute gilt nur fuers Kabel)
             self.app_ring_last = 0
+            a_pk = 0.0
             if self.app_on:
                 # App-Sound (z. B. Spotify) wird beim Reden genauso leiser wie die Playlist
                 self.app_ring_last = self.app_ring.read(frames, int(SR * 0.15)) * self.app_vol * ramp
-                m = m + self.app_ring_last
+                a_pk = _blk_peak(self.app_ring_last)
+                if not mu["app"]:
+                    m = m + self.app_ring_last
+            lv["app"] = max(a_pk, lv["app"] * LEVEL_FALL)
             dc = 0
+            d_pk = 0.0
             if self.dc_on:
                 # Discord-Call: NICHT leiser machen, damit man deine Freunde immer versteht
                 dc = self.dc_ring.read(frames, int(SR * 0.15)) * self.dc_vol
+                d_pk = _blk_peak(dc)
+                if mu["dc"]:
+                    dc = 0
+            lv["dc"] = max(d_pk, lv["dc"] * LEVEL_FALL)
 
-            mix = self.lim.process(m + dc + v[:, None])
+            pre = m + dc + v[:, None]
+            pk = _blk_peak(pre)
+            if pk > 1.0:
+                self.clips += 1       # Summe uebersteuert -> der Limiter muss eingreifen
+            lv["out"] = max(min(pk, 2.0), lv["out"] * LEVEL_FALL)
+            mix = self.lim.process(pre)
             self.peak = max(self.peak * 0.85, float(np.max(np.abs(mix))))
             if self.out_ch == 1:
                 outdata[:, 0] = mix.mean(axis=1)

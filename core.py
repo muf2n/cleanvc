@@ -64,7 +64,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.0.0"
+VERSION = "4.1.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -1046,6 +1046,8 @@ class MusicFX:
               "echo_mix": (0, 100), "pitch_st": (-4, 4)}
 
     def __init__(self):
+        self.guard = False                       # Roblox-Schutz: Effekte duerfen nicht lauter machen
+        self._gg = 1.0
         self._buf = np.zeros(SR, np.float32)     # (alt, ungenutzt; bleibt fuer Kompatibilitaet)
         self._combs = [(1557, 0.80), (1617, 0.79), (1491, 0.81), (1422, 0.82)]
         self._ap = [(556, 0.5), (441, 0.5)]
@@ -1244,7 +1246,16 @@ class MusicFX:
             mix = s["reverb_mix"] / 100.0
             wet = self._reverb(y.mean(axis=1).astype(np.float32))
             y = y * (1.0 - mix * 0.444) + wet[:, None] * mix
-        return np.asarray(y, np.float32)
+        y = np.asarray(y, np.float32)
+        if self.guard:
+            # Roblox-Schutz: Effekte duerfen die Musik nicht lauter machen als ohne Effekt
+            rin = float(np.sqrt(np.mean(chunk * chunk)))
+            rout = float(np.sqrt(np.mean(y * y)))
+            want = min(1.0, rin / rout) if rout > 1e-6 and rin > 1e-6 else 1.0
+            self._gg = want if want < self._gg else self._gg * 0.8 + want * 0.2
+            if self._gg < 0.999:
+                y = y * self._gg
+        return y
 
 
 def fx_presets_to_json(presets):
@@ -1798,6 +1809,7 @@ class Engine:
                 talk = float(np.sqrt(np.mean(v ** 2))) / max(0.1, self.mic_gain)
             lv, mu = self.levels, self.mute
             lv["mic"] = max(_blk_peak(v), lv["mic"] * LEVEL_FALL)
+            v_mon = v                 # fuers Mithoeren: "M" im Mischpult gilt nur fuers Kabel
             if mu["mic"]:
                 v = v * 0
                 talk = 0.0            # stummes Mikro duckt die Musik nicht
@@ -1864,7 +1876,7 @@ class Engine:
             else:
                 outdata[:] = mix
             # Kopfhoerer: App-Sound und Discord hoerst du schon direkt aus der App -> nicht doppelt abspielen
-            voice = v[:, None] if self.mon_voice else 0
+            voice = v_mon[:, None] if self.mon_voice else 0
             mon = mon_music * 0.8 + self.sfx_last + voice
             self.mon_ring.write(np.clip(mon * self.mon_vol, -1, 1) + self.preview.render(frames))
         except Exception:

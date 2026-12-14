@@ -1,12 +1,12 @@
 {
- "version": "4.0.0",
- "notes": "Großes Stabilitäts-Update: Update-Schutz (kaputtes Update wird automatisch zurückgesetzt), Fehlerprotokoll, 🩺 Diagnosezentrum, Einstellungen exportieren/importieren, Zensur-Verlauf, ⧉ Mini-Player. Dazu 113 automatische Tests.",
+ "version": "4.1.0",
+ "notes": "Phase 2: 🎚 Mischpult mit Pegeln, Mute und Clipping-Anzeige · 🎙 Mikrofon-Studio mit Testaufnahme (Vorher/Nachher) und Mikro-Profilen · 🎛 Effekt-Studio: Effekte kombinieren, Echo, Tonhöhe, Presets · 🔊 Soundboard mit mehreren Boards und eigener Aufnahme.",
  "files": {
   "cleanvc.py": "8f9bfd865a2a9d36c44cd112c05c15473e3e875e9f6e19833d5470d4caa990f3",
-  "cvapp.py": "da942de8a74143c4fee960d25aa4d369f59046b7418ebf7018d206d9472f7dba",
+  "cvapp.py": "48ee1aad35561533b1d907adb6122fe8f5d5f5e2236900661539a0ebfadc2dcb",
   "cvlog.py": "1cd5c05addda1b2963a8c852ac54dd48718370dcd036d7419e067bc2afcb7d85",
   "diagnose.py": "dd410be1d93b0d5e084be304b10f59a1019bc6a2f063a2987de8c000f40583bb",
-  "core.py": "0ccf5ff090ba2ef98f3d18fe88eb27c70d9d566bd5b6b38531fcf16f23043f38",
+  "core.py": "aebb52ef727d79ad8a95e1a6d5c382524e26481d028fe0e6ab0edac5c45f7851",
   "extras.py": "80c10b19b232f278f7481b07857245cbbae3397ecb8047f6c68fa95777b54664",
   "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
  }

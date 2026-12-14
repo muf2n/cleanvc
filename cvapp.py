@@ -764,14 +764,17 @@ class App(tk.Tk):
     def _load_state(self):
         c = self.cfg
         self.playlist = [p for p in c.get("playlist", []) if os.path.exists(p)]
-        self.playlists = {n: [p for p in l if p in self.playlist] for n, l in c.get("playlists", {}).items()}
-        self.view = c.get("view") if c.get("view") in self.playlists else None
-        self.sounds = [x for x in c.get("sounds", []) if os.path.exists(x.get("path", ""))]
+        pls = c.get("playlists") if isinstance(c.get("playlists"), dict) else {}
+        self.playlists = {n: [p for p in l if p in self.playlist] for n, l in pls.items() if isinstance(l, list)}
+        self.view = c.get("view") if isinstance(c.get("view"), str) and c.get("view") in self.playlists else None
+        snd = c.get("sounds") if isinstance(c.get("sounds"), list) else []
+        self.sounds = [x for x in snd if isinstance(x, dict) and os.path.exists(str(x.get("path", "")))]
         self.sound_boards = core.clean_boards(c.get("sound_boards"))
         _known = {x.get("name") for x in self.sounds}
         for _items in self.sound_boards.values():      # Sounds, die es nicht mehr gibt, aus den Boards nehmen
             _items[:] = [n for n in _items if n in _known]
-        self.sb_board = c.get("sb_board") if c.get("sb_board") in self.sound_boards else core.ALL_BOARD
+        sbb = c.get("sb_board")
+        self.sb_board = sbb if isinstance(sbb, str) and sbb in self.sound_boards else core.ALL_BOARD
         self.trims = {k: tuple(v) for k, v in c.get("trims", {}).items()}
         self.profiles = c.get("profiles", {})
         for key, var in [("mon_vol", self.vol_mon), ("duck_lvl", self.vol_duck), ("sfx_vol", self.vol_sfx),
@@ -800,7 +803,8 @@ class App(tk.Tk):
         self.mic_gate.set(mp.get("gate", 0))
         self.mic_ns.set(mp.get("ns", True))
         self.mic_ns_amt.set(mp.get("ns_amt", 60))
-        self.mic_profiles = {n: v for n, v in c.get("mic_profiles", {}).items() if isinstance(v, dict)}
+        mpr = c.get("mic_profiles")
+        self.mic_profiles = {n: v for n, v in mpr.items() if isinstance(v, dict)} if isinstance(mpr, dict) else {}
         self._apply_mic()
         self.engine.hear_beep = self.hear_beep.get()
         self.shuffle.set(c.get("shuffle", False))
@@ -902,7 +906,7 @@ class App(tk.Tk):
                    fx_presets=getattr(self, "fx_presets", {}), sound_boards=getattr(self, "sound_boards", {}),
                    sb_board=getattr(self, "sb_board", core.ALL_BOARD), game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), rec_secs=self.cfg.get("rec_secs", 5), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
@@ -2611,6 +2615,7 @@ class App(tk.Tk):
 
     def _apply_guard(self):
         """Roblox-Schutz: im Roblox-Modus kein Boost/Mega und Lautstaerke begrenzen."""
+        self.player.fx.guard = self._guard_on()      # Effekte (Bass, Echo …) duerfen dann nicht lauter machen
         if not self._guard_on():
             return
         if self.boost.get():
@@ -3259,11 +3264,17 @@ class App(tk.Tk):
         foot.pack(fill="x", padx=18, pady=14)
         go = self.btn(foot, "●  Aufnahme starten", lambda: start(), accent=True)
         go.pack(side="left")
-        self.btn(foot, "Abbrechen", win.destroy).pack(side="right")
+        def cancel():
+            if getattr(self, "_rec_busy", False):
+                self._rec_cancel = True      # laufende Aufnahme verwerfen (nichts speichern)
+            win.destroy()
+        self.btn(foot, "Abbrechen", cancel).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", cancel)
 
         def start():
             n = int(round(secs.get()))
             self.cfg["rec_secs"] = n
+            self._rec_cancel = False
             go.pack_forget()
             err = self._rec_start(n)
             if err:
@@ -3326,6 +3337,10 @@ class App(tk.Tk):
 
     def _rec_finish(self, data, err):
         self._rec_busy = False
+        if getattr(self, "_rec_cancel", False):
+            self._rec_cancel = False
+            self.status_txt.set("● Aufnahme abgebrochen")
+            return
         win = getattr(self, "_rec_win", None)
         if win is not None and win.winfo_exists():
             win.destroy()
@@ -5289,6 +5304,7 @@ class App(tk.Tk):
                 shutil.copy2(p, dst)
                 found += 1
                 self.sounds.append(dict(name=f"Voicemod {found} ({info.duration:.0f}s)", path=dst))
+                self._board_add_new(self.sounds[-1]["name"])
         self._render_sounds()
         messagebox.showinfo(APP, f"{found} Voicemod-Sounds importiert. Store- und hochgeladene Sounds speichert Voicemod "
                                  "verschlüsselt – die lassen sich nicht übernehmen (lade sie stattdessen von YouTube).")
@@ -5339,6 +5355,7 @@ class App(tk.Tk):
                 messagebox.showerror(APP, f"Konnte nicht speichern:\n{e}")
                 return
             self.sounds.insert(i + 1, dict(name=os.path.splitext(os.path.basename(dst))[0], path=dst))
+            self._board_add_new(self.sounds[i + 1]["name"])
             self._render_sounds()
             self._save()
             self.status_txt.set("✂ Neuer Sound angelegt: " + os.path.basename(dst))
@@ -5969,6 +5986,7 @@ class App(tk.Tk):
             path, title, target = arg
             if target == "sound":
                 self.sounds.append(dict(name=title[:60], path=path))
+                self._board_add_new(title[:60])
                 self._render_sounds()
                 self.status_txt.set("✔ Im Soundboard: " + title)
             elif target.startswith("pl:"):

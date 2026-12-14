@@ -1,13 +1,15 @@
 {
- "version": "4.1.0",
- "notes": "Phase 2: 🎚 Mischpult mit Pegeln, Mute und Clipping-Anzeige · 🎙 Mikrofon-Studio mit Testaufnahme (Vorher/Nachher) und Mikro-Profilen · 🎛 Effekt-Studio: Effekte kombinieren, Echo, Tonhöhe, Presets · 🔊 Soundboard mit mehreren Boards und eigener Aufnahme.",
+ "version": "4.3.0",
+ "notes": "Phase 3 + 4: 🏠 Übersicht, Symbol in der Taskleiste, 🎮 Spiel-Profile, 🖼 Overlay-Editor, 📱 Handy mit Mischpult/Soundboard und sicherem Koppeln, Discord !skip/!queue, ♥ Favoriten, 🕘 Zuletzt gespielt, schlaue Zufallswiedergabe, ✨ ähnliche Songs, 📊 Statistik, Smart Censor (eigene Wörter, Ausnahmen, Fehlalarm), 🧭 Hilfe.",
  "files": {
   "cleanvc.py": "8f9bfd865a2a9d36c44cd112c05c15473e3e875e9f6e19833d5470d4caa990f3",
-  "cvapp.py": "48ee1aad35561533b1d907adb6122fe8f5d5f5e2236900661539a0ebfadc2dcb",
+  "cvapp.py": "1d374e73f36e9bfe39ce79f5da1978c61e790dc7028bab6ed76f98d994658e2b",
   "cvlog.py": "1cd5c05addda1b2963a8c852ac54dd48718370dcd036d7419e067bc2afcb7d85",
   "diagnose.py": "dd410be1d93b0d5e084be304b10f59a1019bc6a2f063a2987de8c000f40583bb",
-  "core.py": "aebb52ef727d79ad8a95e1a6d5c382524e26481d028fe0e6ab0edac5c45f7851",
-  "extras.py": "80c10b19b232f278f7481b07857245cbbae3397ecb8047f6c68fa95777b54664",
-  "requirements.txt": "5b6876f8250c714d82eff967b5de29ed5c8f1590d569c650574321f310f7830a"
+  "core.py": "ff13afcde9ffa77763deedf034c7baec08fdf486afbabb3ec3d0174b74083662",
+  "extras.py": "e71a7f26cc689f7bf6ac0450cc6a48a465e0cdfe0ae846fffdbbb8a28e58c054",
+  "stats.py": "43c516eeda8db4cfad919976dfab30faafb5b59af52bd9e05c386200b0e92f91",
+  "assistant.py": "c899f45742f366ee314f5acf2555408abd172306558ff59ef8f787ec7820b16b",
+  "requirements.txt": "ed6904b3f609d5a244d96569db3f9e786c3ec9671559ad4c501f7bab451e0b39"
  }
 }

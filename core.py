@@ -66,7 +66,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.1.0"
+VERSION = "4.3.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512

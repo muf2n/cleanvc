@@ -767,6 +767,11 @@ class App(tk.Tk):
         self.playlists = {n: [p for p in l if p in self.playlist] for n, l in c.get("playlists", {}).items()}
         self.view = c.get("view") if c.get("view") in self.playlists else None
         self.sounds = [x for x in c.get("sounds", []) if os.path.exists(x.get("path", ""))]
+        self.sound_boards = core.clean_boards(c.get("sound_boards"))
+        _known = {x.get("name") for x in self.sounds}
+        for _items in self.sound_boards.values():      # Sounds, die es nicht mehr gibt, aus den Boards nehmen
+            _items[:] = [n for n in _items if n in _known]
+        self.sb_board = c.get("sb_board") if c.get("sb_board") in self.sound_boards else core.ALL_BOARD
         self.trims = {k: tuple(v) for k, v in c.get("trims", {}).items()}
         self.profiles = c.get("profiles", {})
         for key, var in [("mon_vol", self.vol_mon), ("duck_lvl", self.vol_duck), ("sfx_vol", self.vol_sfx),
@@ -850,7 +855,12 @@ class App(tk.Tk):
         self.overlay_pos = c.get("overlay_pos", None)
         self.game_detect.set(c.get("game_detect", True))
         self.game_auto.set(c.get("game_auto", True))
-        self.player.fx.mode = c.get("music_fx", "normal") if c.get("music_fx") in core.MusicFX.MODES else "normal"
+        if isinstance(c.get("fx_state"), dict):          # neue, kombinierbare Effekte
+            self.player.fx.set_state(c["fx_state"])
+        else:                                           # alte Konfiguration: nur ein Modus-String
+            self.player.fx.mode = c.get("music_fx", "normal") if c.get("music_fx") in core.MusicFX.MODES else "normal"
+        fp = c.get("fx_presets")
+        self.fx_presets = {str(n): core.MusicFX.clean_state(v) for n, v in fp.items()} if isinstance(fp, dict) else {}
         self.wish_on.set(bool(c.get("wish_on")))
         self.wish_token.set(c.get("wish_token", ""))
         self.join_on.set(bool(c.get("join_on")))
@@ -887,7 +897,9 @@ class App(tk.Tk):
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
-                   music_fx=self.player.fx.mode, game_playlists=self.cfg.get("game_playlists", {}),
+                   music_fx=self.player.fx.mode, fx_state=self.player.fx.get_state(),
+                   fx_presets=getattr(self, "fx_presets", {}), sound_boards=getattr(self, "sound_boards", {}),
+                   sb_board=getattr(self, "sb_board", core.ALL_BOARD), game_playlists=self.cfg.get("game_playlists", {}),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
                    join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
                    remote_key=self.cfg.get("remote_key"),
@@ -1316,20 +1328,253 @@ class App(tk.Tk):
     # ───────────── Sleep-Timer ─────────────
     def _fx_menu(self, e):
         m = self._menu()
+        fx = self.player.fx
         m.add_command(label="  ✨  MUSIK-EFFEKT  (hören alle im VC)", state="disabled")
         m.add_separator()
         for k, name in core.MusicFX.MODES.items():
-            mark = "●" if self.player.fx.mode == k else "  "
+            mark = "●" if fx.mode == k else "  "
             m.add_command(label=f"  {mark}  {name}", command=lambda k=k: self.set_music_fx(k))
+        if fx.mode == core.MusicFX.CUSTOM:
+            m.add_command(label="  ●  Eigene Mischung: " + fx.describe()[:40], state="disabled")
+        presets = getattr(self, "fx_presets", {})
+        if presets:
+            m.add_separator()
+            m.add_command(label="  MEINE PRESETS", state="disabled")
+            cur = fx.get_state()
+            for n in sorted(presets, key=str.lower):
+                mark = "●" if presets[n] == cur else "  "
+                m.add_command(label=f"  {mark}  {n}", command=lambda n=n: self.load_fx_preset(n))
+        m.add_separator()
+        m.add_command(label="  🎛  Effekt-Studio …  (Effekte mischen)", command=self.open_fx_studio)
         m.tk_popup(e.x_root, e.y_root)
 
     def set_music_fx(self, k):
         self.player.fx.mode = k
         self.cfg["music_fx"] = k
+        self._fx_changed(save_now=True)
+
+    def _fx_changed(self, save_now=False):
+        """Nach jeder Effekt-Aenderung: ✨-Knopf faerben, Statuszeile, Studio-Fenster, speichern."""
+        fx = self.player.fx
         if getattr(self, "fx_btn", None) and self.fx_btn.winfo_exists():
-            self.fx_btn.config(fg=self.T["acc"] if k != "normal" else self.T["muted"])
-        self.status_txt.set("✨ Effekt: " + core.MusicFX.MODES[k])
+            self.fx_btn.config(fg=self.T["acc"] if fx.mode != "normal" else self.T["muted"])
+        self.status_txt.set("✨ Effekt: " + fx.describe())
+        sync = getattr(self, "_fx_studio_sync", None)
+        if sync:
+            sync()
+        if getattr(self, "_fx_save_job", None):
+            self.after_cancel(self._fx_save_job)
+            self._fx_save_job = None
+        if save_now:
+            self._save()
+        else:                       # Regler: erst speichern, wenn man kurz loslaesst
+            self._fx_save_job = self.after(700, lambda: (setattr(self, "_fx_save_job", None), self._save()))
+
+    def load_fx_preset(self, name):
+        st = getattr(self, "fx_presets", {}).get(name)
+        if st is None:
+            return
+        self.player.fx.set_state(st)
+        self._fx_changed(save_now=True)
+        self.status_txt.set(f"✨ Preset geladen: {name}")
+
+    def save_fx_preset(self, parent=None):
+        name = simpledialog.askstring(APP, "Name für dein Preset:", parent=parent or self,
+                                      initialvalue="" if self.player.fx.mode in core.MusicFX.MODES else "Mein Effekt")
+        name = (name or "").strip()[:40]
+        if not name:
+            return None
+        if name in self.fx_presets and not messagebox.askyesno(APP, f"„{name}“ gibt es schon. Überschreiben?",
+                                                                parent=parent or self):
+            return None
+        self.fx_presets[name] = self.player.fx.get_state()
         self._save()
+        self.status_txt.set(f"✨ Preset gespeichert: {name}")
+        return name
+
+    def export_fx_presets(self, parent=None):
+        if not self.fx_presets:
+            messagebox.showinfo(APP, "Du hast noch keine eigenen Presets gespeichert.", parent=parent or self)
+            return
+        path = filedialog.asksaveasfilename(parent=parent or self, title="Presets exportieren", defaultextension=".json",
+                                            initialfile="CleanVC-Effekte.json", filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(core.fx_presets_to_json(self.fx_presets))
+            self.status_txt.set(f"✨ {len(self.fx_presets)} Presets exportiert")
+        except Exception as ex:
+            messagebox.showerror(APP, f"Konnte nicht speichern:\n{ex}", parent=parent or self)
+
+    def import_fx_presets(self, parent=None):
+        path = filedialog.askopenfilename(parent=parent or self, title="Presets importieren",
+                                          filetypes=[("JSON", "*.json"), ("Alle Dateien", "*.*")])
+        if not path:
+            return 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                got = core.fx_presets_from_json(f.read())
+        except Exception as ex:
+            messagebox.showerror(APP, f"Datei konnte nicht gelesen werden:\n{ex}", parent=parent or self)
+            return 0
+        for n, st in got.items():
+            k, i = n, 2
+            while k in self.fx_presets and self.fx_presets[k] != st:
+                k, i = f"{n} ({i})", i + 1
+            self.fx_presets[k] = st
+        self._save()
+        self.status_txt.set(f"✨ {len(got)} Presets importiert")
+        return len(got)
+
+    def open_fx_studio(self):
+        """Effekt-Studio: alle Musik-Effekte einzeln an/aus + Staerke, eigene Presets."""
+        T = self.T
+        old = getattr(self, "_fx_win", None)
+        if old is not None and old.winfo_exists():
+            old.deiconify()
+            old.lift()
+            return
+        win = tk.Toplevel(self, bg=T["bg"])
+        self._fx_win = win
+        win.title("✨ Effekt-Studio")
+        win.geometry("940x640")
+        win.minsize(860, 560)
+        fx = self.player.fx
+        V = tk
+        tempo = V.StringVar(value=fx.state["tempo"])
+        flags = {k: V.BooleanVar(value=fx.state[k]) for k in ("reverb", "bass", "karaoke", "echo", "pitch")}
+        nums = {k: V.DoubleVar(value=fx.state[k]) for k in core.MusicFX.RANGES}
+        busy = {"v": False}
+
+        def push(key, value):
+            if busy["v"]:
+                return
+            fx.set(key, value)
+            self._fx_changed()
+
+        def num_cb(key):
+            def cb(v):
+                v = round(v)
+                nums[key].set(v)
+                push(key, v)
+            return cb
+
+        def sync():
+            if not win.winfo_exists():
+                return
+            busy["v"] = True
+            try:
+                s = fx.state
+                tempo.set(s["tempo"])
+                for k, var in flags.items():
+                    if bool(var.get()) != s[k]:
+                        var.set(s[k])
+                for k, var in nums.items():
+                    if var.get() != s[k]:
+                        var.set(s[k])
+                info.config(text="Gerade aktiv: " + fx.describe())
+            finally:
+                busy["v"] = False
+        self._fx_studio_sync = sync
+
+        def closed(e=None):
+            if e is None or e.widget is win:
+                self._fx_studio_sync = None
+        win.bind("<Destroy>", closed)
+
+        head = tk.Frame(win, bg=T["bg"])
+        head.pack(fill="x", padx=18, pady=(14, 0))
+        self.lbl(head, "✨  Effekt-Studio", 16, bold=True).pack(side="left")
+        self.btn(head, "Alles aus", lambda: self.set_music_fx("normal"), small=True).pack(side="right")
+        info = self.lbl(win, "", 9, muted=True)
+        info.pack(anchor="w", padx=20, pady=(2, 0))
+        self.lbl(win, "Effekte lassen sich mischen – alle im Voice-Chat hören das Ergebnis.", 8,
+                 muted=True).pack(anchor="w", padx=20)
+        body = tk.Frame(win, bg=T["bg"])
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        cols = [tk.Frame(body, bg=T["bg"]) for _ in range(2)]
+        for i, c in enumerate(cols):
+            c.pack(side="left", fill="both", expand=True, padx=(0, 10) if i == 0 else (10, 0))
+
+        def fx_row(box, key, title, desc, last=False):
+            r = self.setting_row(box, title, desc, last=True)
+            self.switch(r, flags[key], lambda k=key: push(k, bool(flags[k].get()))).pack()
+            return r
+
+        def sub_slider(box, text, key, unit, last=False):
+            row = tk.Frame(box, bg=T["panel"])
+            row.pack(fill="x", padx=18, pady=(0, 10 if last else 4))
+            lo, hi = core.MusicFX.RANGES[key]
+            self.slider(row, text, nums[key], num_cb(key), maxv=hi, minv=lo, unit=unit, width=170).pack(fill="x")
+
+        box = self.section(cols[0], "Tempo")
+        r = self.setting_row(box, "Geschwindigkeit", "Slowed = langsamer & tiefer, Nightcore = schneller & höher", last=True)
+        self.seg(r, tempo, [("normal", "Normal"), ("slowed", "Slowed"), ("nightcore", "Nightcore")],
+                 cmd=lambda: push("tempo", tempo.get()), bg=T["panel"]).pack()
+        box = self.section(cols[0], "Raum")
+        fx_row(box, "reverb", "Hall", "Klingt wie in einer großen Halle")
+        sub_slider(box, "Stärke", "reverb_mix", " %")
+        tk.Frame(box, bg=_mix(T["panel"], T["fg"], 0.06), height=1).pack(fill="x", padx=18)
+        fx_row(box, "echo", "Echo", "Wiederholt den Ton kurz danach", last=True)
+        sub_slider(box, "Verzögerung", "echo_ms", " ms")
+        sub_slider(box, "Nachhall", "echo_fb", " %")
+        sub_slider(box, "Lautstärke", "echo_mix", " %", last=True)
+
+        box = self.section(cols[1], "Klang")
+        fx_row(box, "bass", "Bass-Boost", "Mehr Wumms im Bass")
+        sub_slider(box, "Stärke", "bass_db", " dB")
+        tk.Frame(box, bg=_mix(T["panel"], T["fg"], 0.06), height=1).pack(fill="x", padx=18)
+        fx_row(box, "pitch", "Tonhöhe", "Höher oder tiefer, ohne das Tempo zu ändern")
+        sub_slider(box, "Halbtöne", "pitch_st", " HT")
+        tk.Frame(box, bg=_mix(T["panel"], T["fg"], 0.06), height=1).pack(fill="x", padx=18)
+        fx_row(box, "karaoke", "Karaoke", "Nimmt den Gesang raus (klappt nicht bei jedem Song)", last=True)
+
+        box = self.section(cols[1], "Meine Presets")
+        pr = tk.Frame(box, bg=T["panel"])
+        pr.pack(fill="x", padx=14, pady=10)
+        pick = tk.StringVar()
+        cb = ttk.Combobox(pr, textvariable=pick, state="readonly", width=22)
+        cb.pack(side="left", fill="x", expand=True, ipady=2)
+
+        def refill(sel=None):
+            names = sorted(self.fx_presets, key=str.lower)
+            cb.config(values=names)
+            pick.set(sel if sel in names else (names[0] if names else ""))
+            if not names:
+                pick.set("")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.load_fx_preset(pick.get()))
+
+        def do_save():
+            n = self.save_fx_preset(win)
+            if n:
+                refill(n)
+
+        def do_del():
+            n = pick.get()
+            if n in self.fx_presets and messagebox.askyesno(APP, f"Preset „{n}“ löschen?", parent=win):
+                del self.fx_presets[n]
+                self._save()
+                refill()
+        pb = tk.Frame(box, bg=T["panel"])
+        pb.pack(fill="x", padx=14, pady=(0, 6))
+        for txt, cmd, acc in (("💾 Speichern …", do_save, True), ("Laden", lambda: self.load_fx_preset(pick.get()), False),
+                              ("Löschen", do_del, False)):
+            self.btn(pb, txt, cmd, accent=acc, small=True).pack(side="left", padx=(0, 6))
+        pb2 = tk.Frame(box, bg=T["panel"])
+        pb2.pack(fill="x", padx=14, pady=(0, 12))
+        self.btn(pb2, "⇪ Export (.json) …", lambda: self.export_fx_presets(win), small=True).pack(side="left", padx=(0, 6))
+        self.btn(pb2, "⇩ Import …", lambda: (self.import_fx_presets(win), refill(pick.get())),
+                 small=True).pack(side="left")
+        hint = self.lbl(box, "", 8, muted=True, bg=T["panel"], wraplength=380, justify="left")
+        hint.pack(anchor="w", padx=16, pady=(0, 10))
+
+        def refill(sel=None, _old=refill):
+            _old(sel)
+            hint.config(text="" if self.fx_presets else
+                        "Noch keine eigenen Presets – stell oben Effekte ein und tippe auf „Speichern“.")
+        refill()
+        sync()
 
     def _sleep_menu(self, e):
         import time as _t
@@ -2817,13 +3062,14 @@ class App(tk.Tk):
         bar = RoundBox.make(page, T["panel"], radius=18, pad=10)
         bar.pack(fill="x", pady=(0, 10))
         ent = tk.Entry(bar, textvariable=self.yt_sb_var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
-                       relief="flat", font=(FONT, 10), highlightthickness=0)
+                       relief="flat", font=(FONT, 10), highlightthickness=0, width=12)
         ent.pack(side="left", fill="x", expand=True, ipady=7, padx=(0, 8))
         ent.bind("<Return>", lambda e: self.yt_download("sound"))
         self._placeholder(ent, self.yt_sb_var, "🔎  Meme/Sound von YouTube (Link oder Name) …")
         self.btn(bar, "⬇  Laden", lambda: self.yt_download("sound"), accent=True).pack(side="left", padx=2)
         self.btn(bar, "+ Sound", self.add_sounds).pack(side="left", padx=2)
-        self.btn(bar, "Voicemod importieren", self.import_voicemod).pack(side="left", padx=2)
+        self.btn(bar, "●  Aufnehmen", self.record_sound).pack(side="left", padx=2)
+        self.btn(bar, "Voicemod-Import", self.import_voicemod).pack(side="left", padx=2)
         opt = tk.Frame(page, bg=T["bg"])
         opt.pack(fill="x", pady=(0, 10))
         self.lbl(opt, "Wenn ich einen Sound anklicke:", 9, muted=True).pack(side="left", padx=(0, 8))
@@ -2835,28 +3081,273 @@ class App(tk.Tk):
                     width=140).pack()
         self.lbl(page, "Klick = abspielen  ·  Rechtsklick = Taste zuweisen (geht auch im Spiel), Loop, Schneiden, Umbenennen", 8,
                  muted=True).pack(anchor="w", pady=(0, 6))
-        area, self.sb_box = self.scroll_area(page)
-        area.pack(fill="both", expand=True)
+        body = tk.Frame(page, bg=T["bg"])
+        body.pack(fill="both", expand=True)
+        side = RoundBox.make(body, T["panel"], radius=18, pad=10)
+        side.pack(side="left", fill="y", padx=(0, 10))
+        side.shell.configure(width=180)
+        self.sb_boards_box = tk.Frame(side, bg=T["panel"], width=160)
+        self.sb_boards_box.pack(fill="both", expand=True)
+        area, self.sb_box = self.scroll_area(body)
+        area.pack(side="left", fill="both", expand=True)
         self.sb_tiles = []
         self._render_sounds()
 
     def _render_sounds(self):
         T = self.T
+        if not getattr(self, "sb_box", None) or not self.sb_box.winfo_exists():
+            return
         for w in self.sb_box.winfo_children():
             w.destroy()
         self.sb_tiles = []
-        cols = 6
+        self._render_boards()
+        cols = 5
         grid = tk.Frame(self.sb_box, bg=T["bg"])
         grid.pack(fill="x")
         for c in range(cols):
             grid.columnconfigure(c, weight=1, uniform="t")
-        for i, snd in enumerate(self.sounds):
-            t = self._sound_tile(grid, i, snd)
-            t.grid(row=i // cols, column=i % cols, padx=5, pady=5, sticky="nsew")
+        idx = core.board_indices(self.sounds, self.sound_boards, self.sb_board)
+        for n, i in enumerate(idx):
+            t = self._sound_tile(grid, i, self.sounds[i])
+            t.grid(row=n // cols, column=n % cols, padx=5, pady=5, sticky="nsew")
+            t.idx = i
             self.sb_tiles.append(t)
         if not self.sounds:
-            self.lbl(self.sb_box, "Noch keine Sounds – füge welche hinzu oder lade sie von YouTube.", 10,
+            self.lbl(self.sb_box, "Noch keine Sounds – füge welche hinzu, nimm einen auf oder lade sie von YouTube.", 10,
                      muted=True).pack(pady=40)
+        elif not idx:
+            self.lbl(self.sb_box, f"Board „{self.sb_board}“ ist noch leer.\n"
+                                  "Neue Sounds landen automatisch hier – oder bei einem Sound ⋮ → „Zu Board …“.", 10,
+                     muted=True, anchor="center", justify="center").pack(pady=40)
+
+    # ── Boards (Soundboard-Seiten) ──
+    def _render_boards(self):
+        T = self.T
+        box = getattr(self, "sb_boards_box", None)
+        if box is None or not box.winfo_exists():
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        self.lbl(box, "BOARDS", 8, bold=True, muted=True, bg=T["panel"]).pack(anchor="w", padx=8, pady=(2, 6))
+        names = [core.ALL_BOARD] + list(self.sound_boards)
+        for name in names:
+            on = name == self.sb_board
+            cnt = len(core.board_indices(self.sounds, self.sound_boards, name))
+            bg = T["acc"] if on else T["panel"]
+            fg = T["acc_fg"] if on else T["fg"]
+            row = tk.Frame(box, bg=bg, cursor="hand2")
+            row.pack(fill="x", pady=1)
+            a = tk.Label(row, text=("🗂  " if name == core.ALL_BOARD else "▸  ") + name[:16], bg=bg, fg=fg,
+                         font=(FONT, 9, "bold" if on else "normal"), anchor="w", padx=8, pady=5, cursor="hand2")
+            a.pack(side="left", fill="x", expand=True)
+            b = tk.Label(row, text=str(cnt), bg=bg, fg=fg if on else T["muted"], font=(FONT, 8), padx=8, cursor="hand2")
+            b.pack(side="right")
+            for w in (row, a, b):
+                w.bind("<Button-1>", lambda e, n=name: self.set_board(n))
+                w.bind("<Button-3>", lambda e, n=name: self._board_menu(e, n))
+                if not on:
+                    w.bind("<Enter>", lambda e, ws=(row, a, b): [x.config(bg=T["hover"]) for x in ws])
+                    w.bind("<Leave>", lambda e, ws=(row, a, b): [x.config(bg=T["panel"]) for x in ws])
+        self.btn(box, "+ Neues Board", self.new_board, small=True).pack(fill="x", pady=(10, 2))
+        self.lbl(box, "Rechtsklick = umbenennen / löschen", 7, muted=True, bg=T["panel"], wraplength=150,
+                 justify="left").pack(anchor="w", padx=6, pady=(4, 0))
+
+    def set_board(self, name):
+        self.sb_board = name if name in self.sound_boards else core.ALL_BOARD
+        self._render_sounds()
+        self._save()
+
+    def _board_menu(self, e, name):
+        m = self._menu()
+        if name == core.ALL_BOARD:
+            m.add_command(label="  „Alle“ zeigt immer jeden Sound", state="disabled")
+        else:
+            m.add_command(label="  Umbenennen …", command=lambda: self.rename_board(name))
+            m.add_command(label="  Löschen", command=lambda: self.delete_board(name))
+        m.add_separator()
+        m.add_command(label="  + Neues Board …", command=self.new_board)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _ask_board_name(self, title, initial=""):
+        new = (simpledialog.askstring(APP, title, initialvalue=initial, parent=self) or "").strip()[:30]
+        if not new:
+            return None
+        if new == core.ALL_BOARD or new in self.sound_boards:
+            messagebox.showinfo(APP, f"Ein Board „{new}“ gibt es schon.")
+            return None
+        return new
+
+    def new_board(self, select=True):
+        name = self._ask_board_name("Name für das neue Board (z. B. Memes, Roblox, Musik):")
+        if name:
+            self.sound_boards[name] = []
+            if select:
+                self.sb_board = name
+            self._render_sounds()
+            self._save()
+        return name
+
+    def rename_board(self, old):
+        new = self._ask_board_name("Neuer Name für das Board:", old)
+        if not new or old not in self.sound_boards:
+            return
+        self.sound_boards = {(new if k == old else k): v for k, v in self.sound_boards.items()}
+        if self.sb_board == old:
+            self.sb_board = new
+        self._render_sounds()
+        self._save()
+
+    def delete_board(self, name):
+        if name not in self.sound_boards:
+            return
+        if not messagebox.askyesno(APP, f"Board „{name}“ löschen?\nDie Sounds selbst bleiben erhalten (unter „Alle“)."):
+            return
+        del self.sound_boards[name]
+        if self.sb_board == name:
+            self.sb_board = core.ALL_BOARD
+        self._render_sounds()
+        self._save()
+
+    def toggle_sound_board(self, i, board):
+        if not (0 <= i < len(self.sounds)) or board not in self.sound_boards:
+            return
+        items, name = self.sound_boards[board], self.sounds[i]["name"]
+        if name in items:
+            items.remove(name)
+            self.status_txt.set(f"„{name}“ aus Board „{board}“ entfernt")
+        else:
+            items.append(name)
+            self.status_txt.set(f"„{name}“ liegt jetzt in „{board}“")
+        self._render_sounds()
+        self._save()
+
+    def _board_add_new(self, name):
+        """Neuer Sound: landet automatisch im gerade offenen Board."""
+        items = self.sound_boards.get(getattr(self, "sb_board", core.ALL_BOARD))
+        if items is not None and name not in items:
+            items.append(name)
+
+    # ── Sound aufnehmen ──
+    def record_sound(self):
+        T = self.T
+        old = getattr(self, "_rec_win", None)
+        if old is not None and old.winfo_exists():
+            old.lift()
+            return
+        win = tk.Toplevel(self, bg=T["bg"])
+        self._rec_win = win
+        win.title("● Sound aufnehmen")
+        win.resizable(False, False)
+        self.lbl(win, "●  Sound aufnehmen", 14, bold=True).pack(anchor="w", padx=18, pady=(14, 2))
+        self.lbl(win, "Nimmt dein Mikro auf (ohne Effekte). Danach kannst du den Sound direkt schneiden.", 9,
+                 muted=True, wraplength=380, justify="left").pack(anchor="w", padx=18)
+        secs = tk.DoubleVar(value=float(self.cfg.get("rec_secs", 5)))
+        row = tk.Frame(win, bg=T["bg"])
+        row.pack(fill="x", padx=18, pady=14)
+        self.slider(row, "Länge", secs, lambda v: secs.set(round(v)), maxv=10, minv=3, unit=" s", width=200).pack(fill="x")
+        st = self.lbl(win, "Bereit.", 11, bold=True)
+        st.pack(anchor="w", padx=18)
+        bar = tk.Canvas(win, height=8, bg=T["card"], highlightthickness=0, width=380)
+        bar.pack(fill="x", padx=18, pady=(6, 0))
+        foot = tk.Frame(win, bg=T["bg"])
+        foot.pack(fill="x", padx=18, pady=14)
+        go = self.btn(foot, "●  Aufnahme starten", lambda: start(), accent=True)
+        go.pack(side="left")
+        self.btn(foot, "Abbrechen", win.destroy).pack(side="right")
+
+        def start():
+            n = int(round(secs.get()))
+            self.cfg["rec_secs"] = n
+            go.pack_forget()
+            err = self._rec_start(n)
+            if err:
+                st.config(text="✖ " + err, fg=RED)
+                go.pack(side="left")
+                return
+            t0 = time.time()
+
+            def tick():
+                if not win.winfo_exists() or not getattr(self, "_rec_busy", False):
+                    return
+                el = time.time() - t0
+                st.config(text=f"🔴 Aufnahme läuft … noch {max(0, n - el):.0f} s", fg=RED)
+                try:
+                    w = bar.winfo_width()
+                    bar.delete("all")
+                    bar.create_rectangle(0, 0, int(w * min(1, el / n)), 8, fill=RED, width=0)
+                except tk.TclError:
+                    return
+                win.after(100, tick)
+            tick()
+
+    def _rec_start(self, secs):
+        """Startet die Aufnahme. Rueckgabe: Fehlertext oder None. Ergebnis kommt ueber _rec_finish."""
+        if getattr(self, "_rec_busy", False):
+            return "Es läuft schon eine Aufnahme."
+        eng = self.engine
+        has_mic = eng.running and any(type(s).__name__ == "InputStream" for s in eng.streams)
+        if has_mic:
+            # Mikro laeuft schon ueber die Engine: rohe Mikro-Bloecke mitschneiden (ohne zweiten Stream)
+            ring, parts = eng.mic_ring, []
+            orig = type(ring).write.__get__(ring)
+
+            def tap(x):
+                parts.append(np.array(x, np.float32).reshape(-1))
+                return orig(x)
+            ring.write = tap
+            self._rec_busy = True
+
+            def done():
+                ring.__dict__.pop("write", None)
+                data = np.concatenate(parts)[:secs * SR] if parts else None
+                self._rec_finish(data, None if data is not None and len(data) else "Kein Ton vom Mikro angekommen.")
+            self.after(secs * 1000 + 150, done)
+            return None
+        if sd is None:
+            return "Aufnahme geht nicht: Audio-Bibliothek fehlt."
+        dev = self._dev_index(self.mic_var.get(), getattr(self, "ins", []))
+        self._rec_busy = True
+
+        def work():
+            try:
+                rec = sd.rec(int(secs * SR), samplerate=SR, channels=1, dtype="float32", device=dev)
+                sd.wait()
+                self.hotq.put(("rec_done", (np.asarray(rec, np.float32).reshape(-1), None)))
+            except Exception as ex:
+                self.hotq.put(("rec_done", (None, f"Mikro konnte nicht aufnehmen: {ex}")))
+        threading.Thread(target=work, daemon=True).start()
+        return None
+
+    def _rec_finish(self, data, err):
+        self._rec_busy = False
+        win = getattr(self, "_rec_win", None)
+        if win is not None and win.winfo_exists():
+            win.destroy()
+        if err or data is None or not len(data):
+            messagebox.showerror(APP, err or "Aufnahme leer.")
+            return
+        try:
+            os.makedirs(SOUND_DIR, exist_ok=True)
+            base = "Aufnahme " + time.strftime("%d.%m. %H-%M")
+            dst = os.path.join(SOUND_DIR, base + ".wav")
+            k = 2
+            while os.path.exists(dst):
+                dst = os.path.join(SOUND_DIR, f"{base} ({k}).wav")
+                k += 1
+            pk = float(np.abs(data).max())
+            if pk > 0.98:                       # uebersteuert -> leicht absenken
+                data = data * (0.98 / pk)
+            sf.write(dst, data, SR)
+        except Exception as ex:
+            messagebox.showerror(APP, f"Aufnahme konnte nicht gespeichert werden:\n{ex}")
+            return
+        name = os.path.splitext(os.path.basename(dst))[0]
+        self.sounds.append(dict(name=name, path=dst))
+        self._board_add_new(name)
+        self._render_sounds()
+        self._save()
+        self.status_txt.set(f"● Aufnahme gespeichert: {name}")
+        self.cut_sound(len(self.sounds) - 1)
 
     def _sound_tile(self, parent, i, snd):
         T = self.T
@@ -2904,6 +3395,16 @@ class App(tk.Tk):
                           command=lambda: (snd.pop("key", None), self._sound_hotkeys(), self._render_sounds(), self._save()))
         m.add_command(label="    ✂ Schneiden …", command=lambda: self.cut_sound(i))
         m.add_command(label="    Umbenennen …", command=lambda: self.rename_sound(i))
+        bm = tk.Menu(m, tearoff=0, bg=T["card"], fg=T["fg"], activebackground=T["acc"],
+                     activeforeground=T["acc_fg"], bd=0, font=(FONT, 9))
+        for b, items in self.sound_boards.items():
+            bm.add_command(label=("✓ " if snd["name"] in items else "    ") + b,
+                           command=lambda b=b: self.toggle_sound_board(i, b))
+        if self.sound_boards:
+            bm.add_separator()
+        bm.add_command(label="    + Neues Board …",
+                       command=lambda: (lambda n: n and self.toggle_sound_board(i, n))(self.new_board(select=False)))
+        m.add_cascade(label="    🗂 Zu Board …", menu=bm)
         m.add_command(label="    Als Zensur-Sound verwenden",
                       command=lambda: (self.cen_sound.set(snd["name"]), self.cen_mode.set("sound"),
                                        self.status_txt.set(f"Zensur-Sound: {snd['name']}")))
@@ -2929,9 +3430,10 @@ class App(tk.Tk):
     def _refresh_tiles(self):
         T = self.T
         keys = self.engine.sfx.playing_keys()
-        for i, t in enumerate(getattr(self, "sb_tiles", [])):
-            if i >= len(self.sounds):
-                break
+        for t in getattr(self, "sb_tiles", []):
+            i = getattr(t, "idx", -1)
+            if not (0 <= i < len(self.sounds)):
+                continue
             on = self.sounds[i]["path"] in keys
             if on != t.playing:
                 t.playing = on
@@ -4286,6 +4788,7 @@ class App(tk.Tk):
             k += 1
         shutil.copy2(src, dst)
         self.sounds.append(dict(name=name, path=dst))
+        self._board_add_new(name)
 
     def add_sounds(self):
         for f in filedialog.askopenfilenames(title="Sounds wählen", filetypes=[("Audio", " ".join("*" + e for e in AUDIO_EXT))]):
@@ -4322,12 +4825,17 @@ class App(tk.Tk):
 
     def rename_sound(self, i):
         new = simpledialog.askstring(APP, "Neuer Name:", initialvalue=self.sounds[i]["name"], parent=self)
-        if new:
+        if new and new.strip():
+            old = self.sounds[i]["name"]
             self.sounds[i]["name"] = new.strip()
+            if not any(s["name"] == old for s in self.sounds):
+                core.boards_rename_sound(self.sound_boards, old, new.strip())
             self._render_sounds()
 
     def remove_sound(self, i):
+        name = self.sounds[i]["name"]
         del self.sounds[i]
+        core.boards_remove_sound(self.sound_boards, name, self.sounds)
         self._sound_hotkeys()
         self._render_sounds()
 
@@ -4939,6 +5447,8 @@ class App(tk.Tk):
             self.status_txt.set(arg)
         elif cmd == "loaded":
             self.status_txt.set("")
+        elif cmd == "rec_done":
+            self._rec_finish(*arg)
         elif cmd == "error":
             self.status_txt.set("✖ Fehler")
             messagebox.showerror(APP, arg[:800])

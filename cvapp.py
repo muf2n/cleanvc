@@ -903,6 +903,7 @@ class App(tk.Tk):
         self.ov_viz = V.BooleanVar(value=True)
         self.find_var, self.song_filter = V.StringVar(value=""), V.StringVar(value="all")
         self.yt_clean = V.BooleanVar(value=True)
+        self.smart_queue = V.BooleanVar(value=True)     # Zufall: keine Wiederholungen, Kuenstler wechseln
         self.rbx_rules = V.BooleanVar(value=True)
         self.rbx_guard = V.BooleanVar(value=True)
         self.game = None
@@ -939,7 +940,11 @@ class App(tk.Tk):
         self.playlist = [p for p in c.get("playlist", []) if os.path.exists(p)]
         pls = c.get("playlists") if isinstance(c.get("playlists"), dict) else {}
         self.playlists = {n: [p for p in l if p in self.playlist] for n, l in pls.items() if isinstance(l, list)}
-        self.view = c.get("view") if isinstance(c.get("view"), str) and c.get("view") in self.playlists else None
+        self.favorites = [p for p in core.clean_favorites(c.get("favorites")) if p in self.playlist]   # ♥
+        self.history = core.clean_history(c.get("history"))                                          # 🕘
+        self.smart_queue.set(c.get("smart_queue") is not False)
+        self.view = (c.get("view") if isinstance(c.get("view"), str) and
+                     (c.get("view") in self.playlists or c.get("view") in core.VIRTUAL_VIEWS) else None)
         snd = c.get("sounds") if isinstance(c.get("sounds"), list) else []
         self.sounds = [x for x in snd if isinstance(x, dict) and os.path.exists(str(x.get("path", "")))]
         self.sound_boards = core.clean_boards(c.get("sound_boards"))
@@ -1099,6 +1104,7 @@ class App(tk.Tk):
                    custom_words=list(core.CUSTOM_WORDS), allow_words=list(core.ALLOW_WORDS), theme=self.theme_name.get(), accent=self.accent,
                    shuffle=self.shuffle.get(), loop=self.loop.get(), hear_beep=self.hear_beep.get(), stable=self.stable.get(),
                    auto_censor=self.auto_censor.get(), playlists=self.playlists, view=self.view,
+                   favorites=getattr(self, "favorites", []), history=getattr(self, "history", []), smart_queue=self.smart_queue.get(),
                    mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
                                  treble=self.mic_treble.get(), gate=self.mic_gate.get(),
                                  ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()),
@@ -1497,6 +1503,10 @@ class App(tk.Tk):
         mid.pack(side="left", fill="both", expand=True, padx=20)
         ctr = tk.Frame(mid, bg=T["side"])
         ctr.pack(pady=(14, 4))
+        self.pb_heart = tk.Label(ctr, text="♡", bg=T["side"], fg=T["muted"], font=(FONT, 15), cursor="hand2",
+                                 padx=8, width=2)
+        self.pb_heart.pack(side="left")
+        self.pb_heart.bind("<Button-1>", self._pb_heart_click)
         for txt, cmd in [("⇄", self._toggle_shuffle), ("⏮", self.prev_track)]:
             b = tk.Label(ctr, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15), cursor="hand2", padx=8)
             b.bind("<Button-1>", lambda e, c=cmd: c())
@@ -1512,6 +1522,7 @@ class App(tk.Tk):
             b.pack(side="left")
             if txt == "↻":
                 self.loop_btn = b
+        tk.Label(ctr, text="", bg=T["side"], font=(FONT, 15), padx=8, width=2).pack(side="left")   # Gegenstueck zum ♡
         pr = tk.Frame(mid, bg=T["side"])
         pr.pack(fill="x")
         self.t_now = self.lbl(pr, "0:00", 8, muted=True, bg=T["side"], width=5)
@@ -1915,6 +1926,7 @@ class App(tk.Tk):
         if img:
             self.pb_cover.config(image=img)
             self.pb_cover.image = img
+        self._pb_heart_refresh()
         self._tint_playerbar()
 
     def _tint_playerbar(self):
@@ -1976,6 +1988,12 @@ class App(tk.Tk):
         self.btn(sr, "📥 Mehrere", self.batch_dialog).pack(side="left", padx=2)
         self.btn(sr, "+ Dateien", self.add_files).pack(side="left", padx=2)
         self.btn(sr, "+ Ordner", self.add_folder).pack(side="left", padx=2)
+        rc = RoundBox.make(page, T["panel"], radius=16, pad=6)          # ✨ Empfehlungen (online)
+        rc.pack(fill="x", pady=(0, 12))
+        self.lbl(rc, "✨  Ähnliche Songs entdecken", 10, bold=True, bg=T["panel"]).pack(side="left", padx=(10, 8))
+        self.lbl(rc, "passend zum ausgewählten oder laufenden Song · Empfehlungen kommen von Deezer (Internet)", 8,
+                 muted=True, bg=T["panel"]).pack(side="left")
+        self.btn(rc, "✨ Vorschläge zeigen", self.recs_dialog, small=True, bg=T["card"]).pack(side="right", padx=4)
         # Playlisten-Reiter
         self.chip_row = tk.Frame(page, bg=T["bg"])
         self.chip_row.pack(fill="x", pady=(0, 10))
@@ -2062,8 +2080,8 @@ class App(tk.Tk):
         return "✓ jugendfrei", self.T["muted"]
 
     def _visible(self):
-        if self.view and self.view in self.playlists:
-            idx = [self.playlist.index(p) for p in self.playlists[self.view] if p in self.playlist]
+        if self.view and (self.view in self.playlists or self.view in core.VIRTUAL_VIEWS):
+            idx = [self.playlist.index(p) for p in self._view_paths(self.view) if p in self.playlist]
         else:
             idx = list(range(len(self.playlist)))
         q = self._entry_text(self.find_var).lower() if hasattr(self, "find_var") else ""
@@ -2111,9 +2129,10 @@ class App(tk.Tk):
         for w in self.chip_row.winfo_children():
             w.destroy()
         names = [None] + list(self.playlists)
-        for n in names[:9]:
+        for n in names[:1] + list(core.VIRTUAL_VIEWS) + names[1:9]:
             on = n == self.view
-            txt = "🎵 Alle Songs" if n is None else f"{n}  ·  {len(self.playlists[n])}"
+            txt = ("🎵 Alle Songs" if n is None else f"{n}  ·  {len(self._view_paths(n))}" if n in core.VIRTUAL_VIEWS
+                   else f"{n}  ·  {len(self.playlists[n])}")
             b = RButton(self.chip_row, txt, lambda v=n: self.set_view(v), T, kind="accent" if on else "normal", small=True)
             b.pack(side="left", padx=(0, 6))
             if n is not None:
@@ -2139,7 +2158,7 @@ class App(tk.Tk):
         imp.bind("<Button-1>", lambda e: self.import_playlist_dialog())
 
     def set_view(self, v):
-        self.view = v if v in self.playlists else None
+        self.view = v if (v in self.playlists or v in core.VIRTUAL_VIEWS) else None
         self.sel = -1
         self._render_songs()
         self._save()
@@ -2154,13 +2173,16 @@ class App(tk.Tk):
         for pos, i in enumerate(vis):
             self.song_rows[i] = self._song_row(i, self.playlist[i], pos + 1)
         if self.view:
-            self.view_title.config(text="📃 " + self.view)
+            self.view_title.config(text=self.view if self.view in core.VIRTUAL_VIEWS else "📃 " + self.view)
             self.view_more.pack(side="left", padx=4)
         else:
             self.view_title.config(text="Alle Songs")
             self.view_more.pack_forget()
         if not vis:
-            msg = ("Diese Playlist ist leer – bei einem Song auf ⋮ → „Zu Playlist hinzufügen“ klicken."
+            msg = ("Noch keine Favoriten – klick bei einem Song auf das Herz ♡." if self.view == core.FAV_VIEW else
+                   "Noch nichts gespielt – Songs erscheinen hier, sobald sie 30 Sekunden gelaufen sind."
+                   if self.view == core.HIST_VIEW else
+                   "Diese Playlist ist leer – bei einem Song auf ⋮ → „Zu Playlist hinzufügen“ klicken."
                    if self.view else
                    "Noch keine Songs – oben einen YouTube-Link oder Namen eingeben oder Dateien hinzufügen.")
             self.lbl(self.song_box, msg, 10, muted=True).pack(pady=40)
@@ -2202,6 +2224,9 @@ class App(tk.Tk):
         extra = f"   ✂ {tr[0]:.0f}s–{tr[1]:.0f}s" if tr and tr[1] else (f"   ✂ ab {tr[0]:.0f}s" if tr else "")
         if p in self.upnext:
             extra += f"   ≡ Warteschlange #{self.upnext.index(p) + 1}"
+        if self.view == core.HIST_VIEW:
+            ht = next((e["t"] for e in self.history if e["p"] in (p, (self.checks.get(p) or {}).get("source"))), 0)
+            extra += "   🕘 " + core.ago_text(ht) if ht else ""
         t2 = self.lbl(tx, st + extra, 8, fg=col)
         t2.pack(anchor="w")
         dots = tk.Label(row, text="⋮", bg=T["bg"], fg=T["muted"], font=(FONT, 15, "bold"), padx=10, cursor="hand2")
@@ -2210,7 +2235,9 @@ class App(tk.Tk):
         d = self.durs.get(p)
         t3 = self.lbl(row, fmt(d) if d else "", 9, muted=True)
         t3.pack(side="right")
-        widgets = [row, num, cov, tx, t1, t2, t3, dots]
+        heart = self._heart_label(row, p, T["bg"])
+        heart.pack(side="right", padx=(0, 14))
+        widgets = [row, num, cov, tx, t1, t2, t3, dots, heart]
 
         def paint(bg):
             for w in widgets:
@@ -2221,7 +2248,7 @@ class App(tk.Tk):
             dots.config(fg=T["fg"] if bg != T["bg"] else T["muted"])
         row.paint = paint
         for w in widgets:
-            if w is not dots:
+            if w is not dots and w is not heart:
                 w.bind("<Button-1>", lambda e, k=i: self._select_song(k))
                 w.bind("<Double-Button-1>", lambda e, k=i: self.play_from_view(k))
             w.bind("<Button-3>", lambda e, k=i: self._song_menu(e, k))
@@ -2241,6 +2268,221 @@ class App(tk.Tk):
         if 0 <= i < len(self.playlist):
             c = self.checks.get(self.playlist[i]) or {}
             self.status_txt.set("Jugendschutz: " + c.get("why", "—"))
+
+    # ───────────── ♥ Favoriten · 🕘 Zuletzt gespielt · 🧠 Smart Queue · ✨ Empfehlungen ─────────────
+    def _view_paths(self, name):
+        """Songs einer Playlist – auch der virtuellen (♥ Favoriten, 🕘 Zuletzt gespielt)."""
+        if name == core.FAV_VIEW:
+            return [p for p in self.favorites if p in self.playlist]
+        if name == core.HIST_VIEW:
+            have, out = set(self.playlist), []
+            for e in self.history:
+                if e["p"] in have and e["p"] not in out:
+                    out.append(e["p"])
+            return out
+        return list(self.playlists.get(name) or [])
+
+    def _heart_label(self, parent, p, bg, size=13):
+        T = self.T
+        on = p in self.favorites
+        h = tk.Label(parent, text="♥" if on else "♡", bg=bg, fg=T["acc"] if on else T["muted"],
+                     font=(FONT, size), cursor="hand2", padx=4)
+        h.bind("<Button-1>", lambda e: self.toggle_favorite(p))
+        return h
+
+    def toggle_favorite(self, p):
+        if not p:
+            return
+        self.favorites, on = core.toggle_favorite(self.favorites, p)
+        self.status_txt.set(("♥ Zu Favoriten hinzugefügt: " if on else "♡ Aus Favoriten entfernt: ")
+                            + os.path.splitext(os.path.basename(p))[0][:50])
+        self._save_later()
+        self._pb_heart_refresh()
+        if getattr(self, "song_box", None) is not None and self.song_box.winfo_exists():
+            if self.view == core.FAV_VIEW:
+                self._render_songs()
+            else:
+                self._render_chips()
+                for k, q in enumerate(self.playlist):
+                    if q == p:
+                        self._rerow(k)
+
+    def _pb_heart_refresh(self):
+        h = getattr(self, "pb_heart", None)
+        if h is None or not h.winfo_exists():
+            return
+        T = self.T
+        p = self.playlist[self.current] if 0 <= self.current < len(self.playlist) else None
+        on = p in self.favorites
+        h.config(text="♥" if on else "♡", fg=T["acc"] if on else (T["muted"] if p else _mix(T["side"], T["muted"], 0.4)))
+
+    def _pb_heart_click(self, e=None):
+        if 0 <= self.current < len(self.playlist):
+            self.toggle_favorite(self.playlist[self.current])
+
+    def clear_history(self):
+        if messagebox.askyesno(APP, "Den Verlauf „Zuletzt gespielt“ leeren?\n\nDeine Songs bleiben natürlich da."):
+            self.history = []
+            self._save()
+            self._render_songs()
+
+    def _hist_src(self, p):
+        return (self.checks.get(p) or {}).get("source") or p       # zensierte Version zaehlt fuers Original
+
+    def _hist_tick(self, ended=False):
+        """Verlauf: ein Song kommt rein, wenn er 30 s lief oder zu Ende gespielt wurde."""
+        now = time.time()
+        dt = now - getattr(self, "_hi_last", now)
+        self._hi_last = now
+        if not (0 <= self.current < len(self.playlist)) or self.player.data is None:
+            return
+        key = (self.playlist[self.current], id(self.player.data))
+        if getattr(self, "_hi_key", None) != key:
+            self._hi_key, self._hi_secs, self._hi_done = key, 0.0, False
+        if self.player.playing and dt <= 2:
+            self._hi_secs += dt
+        if self._hi_done or not core.history_should_count(self._hi_secs, ended):
+            return
+        self._hi_done = True
+        self.history = core.history_add(self.history, self._hist_src(key[0]), now)
+        self._save_later()
+        if self.page == "music" and getattr(self, "chip_row", None) is not None and self.chip_row.winfo_exists():
+            if self.view == core.HIST_VIEW:
+                self._render_songs()
+            else:
+                self._render_chips()
+
+    def _artist_of(self, p):
+        cache = self.__dict__.setdefault("_artist_cache", {})
+        if p in cache:
+            return cache[p]
+        a = core.artist_from_name(p)
+        if not a and core.mutagen is not None:              # kein "Kuenstler - Titel" im Namen -> Tags lesen
+            try:
+                mf = core.mutagen.File(p)
+                for k in (list(mf.tags.keys()) if mf is not None and mf.tags is not None else []):
+                    if str(k).upper() in ("TPE1", "ARTIST", "\xa9ART"):
+                        v = mf.tags[k]
+                        a = core.norm_artist(v.text[0] if hasattr(v, "text") and v.text else v)
+                        break
+            except Exception:
+                _log.debug("ignoriert", exc_info=True)
+        cache[p] = a
+        return a
+
+    def _smart_next(self, cands):
+        """Zufall mit Smart Queue (Auswahl-Regeln stehen in core.smart_pick)."""
+        cur = self.playlist[self.current] if 0 <= self.current < len(self.playlist) else None
+        hist = ([self._hist_src(cur)] if cur else []) + [e["p"] for e in self.history]
+        keyed = {}
+        for k in cands:
+            keyed.setdefault(self._hist_src(self.playlist[k]), k)
+        pick = core.smart_pick(list(keyed), hist, self._artist_of, random)
+        return keyed.get(pick, random.choice(cands))
+
+    def recs_dialog(self, p=None):
+        """✨ Aehnliche Songs von Deezer (Internet) – Laden geht ueber den YouTube-Download."""
+        T = self.T
+        if p is None:
+            k = self.sel if 0 <= self.sel < len(self.playlist) else self.current
+            p = self.playlist[k] if 0 <= k < len(self.playlist) else None
+        if not p:
+            messagebox.showinfo(APP, "Klick zuerst einen Song an oder spiel einen ab –\n"
+                                     "dann zeige ich dir ähnliche Songs.")
+            return
+        q = core.song_query(self._hist_src(p))
+        old = getattr(self, "_recs_win", None)
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        win = tk.Toplevel(self, bg=T["bg"])
+        self._recs_win = win
+        win.title("✨ Ähnliche Songs")
+        win.geometry("560x560")
+        win.minsize(460, 380)
+        win.transient(self)
+        self.lbl(win, "✨ Ähnlich wie:", 9, muted=True, bg=T["bg"]).pack(anchor="w", padx=18, pady=(16, 0))
+        self.lbl(win, q[:60], 13, bold=True, bg=T["bg"]).pack(anchor="w", padx=18)
+        self.lbl(win, "🌐 Empfehlungen kommen von Deezer (Internet). „Laden“ holt den Song über YouTube – "
+                      "die Clean-Version wird automatisch gesucht.", 8, muted=True, bg=T["bg"], wraplength=510,
+                 justify="left").pack(anchor="w", padx=18, pady=(4, 10))
+        body = tk.Frame(win, bg=T["bg"])
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        win._body, win._query = body, q
+        self._recs_fetch(win)
+
+    def _recs_fetch(self, win):
+        T = self.T
+        for w in win._body.winfo_children():
+            w.destroy()
+        self.lbl(win._body, "🔎 Suche ähnliche Songs …", 10, muted=True, bg=T["bg"]).pack(pady=40)
+        token = object()
+        win._token = token
+        q = win._query
+        exclude = [core.song_query(x) for x in self.playlist]
+
+        def work():
+            try:
+                res, err = core.recommend_similar(q, exclude=exclude), None
+            except core.RecError as e:
+                res, err = None, str(e)
+            except Exception:
+                _log.debug("Empfehlungen", exc_info=True)
+                res, err = None, "Das hat leider nicht geklappt – versuch es später nochmal."
+            self.hotq.put(("recs", (token, res, err)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _recs_show(self, token, res, err):
+        win = getattr(self, "_recs_win", None)
+        if win is None or not win.winfo_exists() or getattr(win, "_token", None) is not token:
+            return
+        T = self.T
+        body = win._body
+        for w in body.winfo_children():
+            w.destroy()
+        if err or not res:
+            self.lbl(body, "😕 " + (err or "Keine Vorschläge gefunden."), 10, bg=T["bg"], wraplength=480,
+                     justify="center").pack(pady=(40, 12))
+            self.btn(body, "🔄 Nochmal versuchen", lambda: self._recs_fetch(win), small=True).pack()
+            return
+        target = ("pl:" + self.view) if self.view in self.playlists else "playlist"
+        where = f"in „{self.view}“" if target != "playlist" else "in „Alle Songs“"
+        top = tk.Frame(body, bg=T["bg"])
+        top.pack(fill="x", padx=4, pady=(0, 6))
+        self.lbl(top, f"{len(res['items'])} Vorschläge · landen {where}", 9, muted=True, bg=T["bg"]).pack(side="left")
+        btns = []
+
+        def load(name, b):
+            if getattr(b, "_done", False):
+                return
+            b._done = True
+            b.kind = "normal"
+            b.configure(text="✓ Lädt …")
+            self.status_txt.set("⬇ Lade: " + name)
+            self._yt_jobs([(name, target)])
+
+        def load_all():
+            todo = [(n, b) for n, b in btns if not getattr(b, "_done", False)]
+            for n, b in todo:
+                b._done = True
+                b.kind = "normal"
+                b.configure(text="✓ Lädt …")
+            if todo:
+                self.status_txt.set(f"⬇ Lade {len(todo)} Songs …")
+                self._yt_jobs([(n, target) for n, _ in todo])
+        self.btn(top, "⬇ Alle laden", load_all, small=True).pack(side="right")
+        box = RoundBox.make(body, T["panel"], radius=16, pad=6)
+        box.pack(fill="both", expand=True)
+        for k, it in enumerate(res["items"]):
+            row = tk.Frame(box, bg=T["panel"])
+            row.pack(fill="x", padx=10, pady=4)
+            tx = tk.Frame(row, bg=T["panel"])
+            tx.pack(side="left", fill="x", expand=True)
+            self.lbl(tx, it["title"][:48], 10, bold=True, bg=T["panel"]).pack(anchor="w")
+            self.lbl(tx, it["artist"][:48], 8, muted=True, bg=T["panel"]).pack(anchor="w")
+            b = self.btn(row, "⬇ Laden", None, accent=True, small=True)
+            b.cmd = lambda n=it["name"], bb=b: load(n, bb)
+            b.pack(side="right")
+            btns.append((it["name"], b))
 
     # ───────────── Menüs & Playlisten ─────────────
     def _menu(self):
@@ -2262,6 +2504,9 @@ class App(tk.Tk):
             m.add_command(label="  ⊖   Aus Warteschlange entfernen", command=lambda: self.unqueue(p))
         m.add_separator()
         m.add_command(label="  ＋  Zu Playlist hinzufügen …", command=lambda: self.playlist_dialog(p))
+        m.add_command(label="  ♡   Aus Favoriten entfernen" if p in self.favorites else "  ♥   Zu Favoriten",
+                      command=lambda: self.toggle_favorite(p))
+        m.add_command(label="  ✨  Ähnliche Songs  (Internet)", command=lambda: self.recs_dialog(p))
         if self.view and p in self.playlists.get(self.view, []):
             m.add_command(label=f"  ⊖   Aus „{self.view}“ entfernen", command=lambda: self.remove_from_playlist(p))
         m.add_separator()
@@ -2290,6 +2535,12 @@ class App(tk.Tk):
         m = self._menu()
         m.add_command(label="  ▶   Abspielen", command=lambda: (self.set_view(name), self.play_view(False)))
         m.add_command(label="  ⇄   Zufällig abspielen", command=lambda: (self.set_view(name), self.play_view(True)))
+        if name in core.VIRTUAL_VIEWS:
+            if name == core.HIST_VIEW:
+                m.add_separator()
+                m.add_command(label="  🗑   Verlauf leeren", command=self.clear_history)
+            m.tk_popup(e.x_root, e.y_root)
+            return
         m.add_separator()
         m.add_command(label="  📋  Teilen-Code kopieren (für Discord)", command=lambda: self.copy_playlist_code(name))
         m.add_command(label="  📤  Als Datei exportieren …", command=lambda: self.export_playlist_file(name))
@@ -2429,7 +2680,7 @@ class App(tk.Tk):
         n = (n or "").strip()[:40]
         if not n:
             return None
-        if n in self.playlists:
+        if n in self.playlists or n in core.VIRTUAL_VIEWS:
             messagebox.showinfo(APP, f"Die Playlist „{n}“ gibt es schon.")
             return None
         self.playlists[n] = [add_path] if add_path else []
@@ -2443,7 +2694,7 @@ class App(tk.Tk):
         n = (n or "").strip()[:40]
         if not n or n == old:
             return
-        if n in self.playlists:
+        if n in self.playlists or n in core.VIRTUAL_VIEWS:
             messagebox.showinfo(APP, f"Die Playlist „{n}“ gibt es schon.")
             return
         self.playlists = {(n if k == old else k): v for k, v in self.playlists.items()}
@@ -3217,7 +3468,7 @@ class App(tk.Tk):
         self._refresh_game_profiles()
 
     def play_playlist_by_name(self, name):
-        paths = self.playlists.get(name) or []
+        paths = self._view_paths(name)
         idx = [self.playlist.index(p) for p in paths if p in self.playlist]
         if not idx:
             return False
@@ -5078,6 +5329,10 @@ class App(tk.Tk):
         box = self.section(col, "Übergänge")
         r = self.setting_row(box, "Crossfade", "Songs gehen weich ineinander über (0 = aus).", last=True)
         self.mini_slider(r, self.xfade, lambda v: (self._apply_eq(), self._save()), maxv=8, unit=" s").pack()
+        box = self.section(col, "Zufallswiedergabe")
+        r = self.setting_row(box, "🧠 Smart Queue", "Bei ⇄ Zufall: keine Wiederholung der letzten 20 Songs und nicht "
+                             "zweimal derselbe Künstler hintereinander. Gesperrte Songs werden übersprungen.", last=True)
+        self.switch(r, self.smart_queue, self._save).pack()
         box = self.section(col, "Songtext")
         r = self.setting_row(box, "🎤 Karaoke-Fenster", "Zeigt den Songtext passend zur Musik (kleines Fenster, "
                              "bleibt im Vordergrund).", last=True)
@@ -6166,7 +6421,11 @@ class App(tk.Tk):
         if not cands:
             return None
         if self.shuffle.get() and len(cands) > 1:
-            return None if peek else random.choice([k for k in cands if k != self.current])
+            if peek:
+                return None
+            if self.smart_queue.get():
+                return self._smart_next(cands)
+            return random.choice([k for k in cands if k != self.current])
         pos = order.index(self.current) if self.current in order else -1
         after = [k for k in order[pos + 1:] if ok(k)]
         if after:
@@ -7303,6 +7562,7 @@ class App(tk.Tk):
                 traceback.print_exc()
         if self.player.ended:
             self.player.ended = False
+            self._hist_tick(ended=True)
             if self.sleep_after_song:
                 self.set_sleep(None)
                 self.status_txt.set("⏾ Song zu Ende – Musik gestoppt. Gute Nacht 🌙")
@@ -7319,6 +7579,7 @@ class App(tk.Tk):
         self._sleep_tick()
         self._stats_tick()
         self._st_tick()
+        self._hist_tick()
         self._f_game = self.game_detect.get()            # fuer Hintergrund-Threads (Tk-Variablen nur im Haupt-Thread lesen)
         self._f_dc = self.dc_status.get()
         self._f_appid = self.dc_appid.get().strip()
@@ -7442,6 +7703,8 @@ class App(tk.Tk):
             else:
                 self._add([path])
                 self.status_txt.set("✔ Geladen: " + title)
+        elif cmd == "recs":
+            self._recs_show(*arg)
         elif cmd == "checked":
             path, res = arg
             old = self.checks.get(path) or {}

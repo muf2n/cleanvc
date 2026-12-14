@@ -1079,7 +1079,8 @@ class App(tk.Tk):
                    ov_layout_last=self.cfg.get("ov_layout_last", ""),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
                    join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), rec_secs=self.cfg.get("rec_secs", 5), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
-                   remote_key=self.cfg.get("remote_key"),
+                   remote_key=self.cfg.get("remote_key"), wish_cfg=self.cfg.get("wish_cfg", {}),
+                   remote_devices=extras.remote_cfg_devices(self) if extras else self.cfg.get("remote_devices", []),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
@@ -2835,12 +2836,15 @@ class App(tk.Tk):
             if 0 <= self.current < len(self.playlist) else ""
         sounds = [x["name"][:30] for x in self.sounds]
         pl = self.player
-        return dict(title=title, playing=bool(pl.playing), vol=int(self.vol_music.get()), cur=cur,
-                    songs=songs, sounds=sounds, sig=f"{len(vis)}-{len(sounds)}-{self.view}",
-                    pos=round(pl.song_time(), 1) if pl.data is not None else 0,
-                    len=round(pl.t0 + pl.length / SR, 1) if pl.data is not None else 0,
-                    mic=bool(self.mic_on.get()), shuffle=bool(self.shuffle.get()), loop=bool(self.loop.get()),
-                    view=self.view or "Alle Songs", game=self._game_text() if self.game else "")
+        st = dict(title=title, playing=bool(pl.playing), vol=int(self.vol_music.get()), cur=cur,
+                  songs=songs, sounds=sounds, sig=f"{len(vis)}-{len(sounds)}-{self.view}",
+                  pos=round(pl.song_time(), 1) if pl.data is not None else 0,
+                  len=round(pl.t0 + pl.length / SR, 1) if pl.data is not None else 0,
+                  mic=bool(self.mic_on.get()), shuffle=bool(self.shuffle.get()), loop=bool(self.loop.get()),
+                  view=self.view or "Alle Songs", game=self._game_text() if self.game else "")
+        if extras is not None:
+            st.update(extras.remote_extra_state(self))          # Mischpult, Soundboard (aktives Board), Playlists
+        return st
 
     # ───────────── Spiel-Erkennung ─────────────
     def _game_worker(self):
@@ -3215,11 +3219,7 @@ class App(tk.Tk):
         self._save()
         if extras is None or not hasattr(extras, "WishBot"):
             return
-        if getattr(self, "wishbot", None) is None:
-            self.wishbot = extras.WishBot(lambda q, who, ch: self.hotq.put(("wish", (q, who, ch))),
-                                          lambda who: self.hotq.put(("join", who)),
-                                          lambda: self._now_title())
-        b = self.wishbot
+        b = extras.make_wishbot(self)
         b.owner = self.join_owner.get().strip() if self.join_on.get() else ""
         want = (self.wish_on.get() or self.join_on.get()) and bool(self.wish_token.get().strip())
         if b.running and (restart or not want):
@@ -3304,17 +3304,7 @@ class App(tk.Tk):
             self._save()
             self._refresh_remote_ui()
             return
-        if not getattr(self, "remote", None):
-            state = {"v": {}}
-
-            def get_state():
-                return state["v"]
-            self._remote_cache = state
-            self.remote = extras.Remote(get_state, lambda c, v: self.hotq.put(("remote", (c, v))),
-                                        get_cover=self._remote_cover)
-            if self.cfg.get("remote_key"):
-                self.remote.key = self.cfg["remote_key"]
-            self.cfg["remote_key"] = self.remote.key
+        extras.make_remote(self)
         if not self.remote.start():
             if not quiet:
                 messagebox.showerror(APP, "Fernbedienung konnte nicht gestartet werden (Port belegt?).")
@@ -3433,6 +3423,7 @@ class App(tk.Tk):
         r = self.setting_row(box, "Status", None)
         self.wish_lbl = self.lbl(r, self._wish_status(), 9, muted=True, bg=T["panel"])
         self.wish_lbl.pack()
+        extras.wish_settings_ui(self, box)
         r = self.setting_row(box, "🚪 Join-Sound", "Kommt ein Freund in deinen Discord-Sprachkanal, spielt CleanVC "
                              "einen Sound aus deinem Soundboard ab. Braucht den Bot von oben.")
         self.switch(r, self.join_on, self._wish_changed).pack()
@@ -3493,6 +3484,7 @@ class App(tk.Tk):
         self.remote_show = self.btn(side, "👁 QR-Code zeigen (30 s)", self._remote_reveal, small=True)
         self.remote_copy = self.btn(side, "📋 Link kopieren", self._remote_copy, small=True)
         self._refresh_remote_ui()
+        extras.remote_devices_ui(self, box)
         box = self.section(col, "🎧 Spotify-Playlist importieren")
         r = tk.Frame(box, bg=T["panel"])
         r.pack(fill="x", padx=18, pady=12)
@@ -5298,7 +5290,8 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror(APP, f"Einstellungen konnten nicht gelesen werden:\n{e}")
             return
-        data.pop("wish_token", None)       # Geheimnis bleibt auf dem PC
+        for k in ("wish_token", "remote_key", "remote_devices"):
+            data.pop(k, None)              # Geheimnisse bleiben auf dem PC
         data["_cleanvc_export"] = {"version": VERSION, "at": time.strftime("%Y-%m-%d %H:%M")}
         fn = filedialog.asksaveasfilename(title="Einstellungen exportieren", defaultextension=".json",
                                           initialfile=f"CleanVC-Einstellungen-{time.strftime('%Y-%m-%d')}.json",
@@ -5333,7 +5326,8 @@ class App(tk.Tk):
         except Exception:
             cur = {}
         data.pop("_cleanvc_export", None)
-        data["wish_token"] = cur.get("wish_token", "")       # eigenen Token behalten
+        for k in ("wish_token", "remote_key", "remote_devices"):
+            data[k] = cur.get(k, data.get(k))                 # eigene Geheimnisse behalten
         with open(CONFIG, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
         _log.info("Einstellungen importiert aus %s", os.path.basename(fn))
@@ -6806,6 +6800,8 @@ class App(tk.Tk):
                 self._remote_cache["v"] = self._remote_state()
             except Exception:
                 _log.debug("ignoriert", exc_info=True)
+        if self._tick % 8 == 4 and getattr(self, "wishbot", None) is not None:
+            extras.wish_tick(self)
         n = self.player.length
         pos = self.player.pos
         try:
@@ -6890,38 +6886,12 @@ class App(tk.Tk):
             bad = sum(c.status in ("err", "warn") for c in arg)
             self.status_txt.set("🩺 Diagnose fertig – " + (f"{bad} Hinweis(e)" if bad else "alles in Ordnung"))
         elif cmd == "wish":
-            q, who, ch = arg
-            self.status_txt.set(f"🙋 Wunsch von {who}: {q[:50]}")
-
-            def work_w(q=q, who=who, ch=ch):
-                qq = q
-                try:
-                    if extras is not None and extras.is_meta_link(q):
-                        name, tracks = extras.resolve_music_link(q)
-                        qq = tracks[0]
-                except Exception:
-                    _log.debug("ignoriert", exc_info=True)
-                self._yt_jobs([(qq, f"wish:{ch}:{who}")])
-            threading.Thread(target=work_w, daemon=True).start()
+            extras.wish_received(self, arg)
         elif cmd == "join":
             if self.join_on.get():
                 self._play_join_sound(arg)
         elif cmd == "yt_done" and arg[2].startswith("wish:"):
-            path, title, target = arg
-            _, ch, who = target.split(":", 2)
-            self._add([path], to_view=False)
-            self.queue_song(path)
-            if not self.player.playing:
-                self.next_track(False)
-                msg = f"▶ Läuft jetzt: **{title}** (Wunsch von {who})"
-            else:
-                msg = f"✔ **{title}** ist in der Warteschlange (Platz {len(self.upnext)})"
-            self.status_txt.set(f"🙋 {who}: {title}")
-            if getattr(self, "wishbot", None):
-                try:
-                    self.wishbot.send(int(ch), msg)
-                except ValueError:
-                    pass
+            extras.wish_done(self, *arg)
         elif cmd == "yt_done":
             path, title, target = arg
             if target == "sound":
@@ -7063,32 +7033,7 @@ class App(tk.Tk):
                 self._render_songs()
                 self._yt_jobs([(t, "pl:" + name) for t in tracks])
         elif cmd == "remote":
-            rc, v = arg
-            if rc == "play":
-                self.play_pause()
-            elif rc == "next":
-                self.next_track(False)
-            elif rc == "prev":
-                self.prev_track()
-            elif rc == "mic":
-                self.mic_on.set(not self.mic_on.get())
-                self.engine.mic_on = self.mic_on.get()
-            elif rc == "shuffle":
-                self._toggle_shuffle()
-            elif rc == "loop":
-                self._toggle_loop()
-            elif rc == "stopsfx":
-                self.engine.sfx.stop()
-            elif rc == "vol" and v is not None:
-                self.vol_music.set(max(0, min(200, float(v))))
-                self.player.volume = self.vol_music.get() / 100
-            elif rc == "song" and v is not None:
-                vis = self._remote_vis()
-                i = int(v)
-                if 0 <= i < len(vis):
-                    self.play_from_view(vis[i])
-            elif rc == "sound" and v is not None:
-                self.play_sound(int(v))
+            extras.remote_handle(self, *arg)
         elif cmd == "kara_lyrics":
             path, d = arg
             w = getattr(self, "kara", None)

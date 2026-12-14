@@ -13,6 +13,8 @@ import os
 import re
 import sys
 import json
+import logging
+import time
 import shutil
 import urllib.parse
 import urllib.request
@@ -42,7 +44,7 @@ def warm_up():
     try:
         signal.lfilter
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
 
 
 # vorberechnete Butterworth-Filter fuer 48 kHz (statt scipy beim Start)
@@ -60,7 +62,9 @@ try:
 except Exception:
     keyboard = None
 
-VERSION = "3.9.0"
+_log = logging.getLogger("cleanvc.core")
+
+VERSION = "4.0.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -85,7 +89,7 @@ except Exception:
             subprocess.run([exe, "-m", "pip", "install", "mutagen", "--quiet", "--disable-pip-version-check"],
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=300)
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     threading.Thread(target=_install_mutagen, daemon=True).start()
 
 # Woerter, fuer die man im Roblox-Voice-Chat gesperrt werden kann (Schimpfwoerter, Beleidigungen,
@@ -121,7 +125,7 @@ def _find_js_runtime():
         try:
             dirs.append(sysconfig.get_path("scripts", scheme) if scheme else sysconfig.get_path("scripts"))
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     for name in ("deno", "node"):
         p = shutil.which(name)
         if not p:
@@ -167,7 +171,8 @@ def list_playlist(url):
 def is_playlist_link(url):
     u = url.lower()
     # Ein einzelnes Video aus einer Playlist (watch?v=...&list=...) bleibt ein einzelner Song
-    return u.startswith("http") and (("list=" in u and ("youtube." in u or "youtu.be" in u) and "v=" not in u)
+    # youtu.be/<id>?list=... ist ebenfalls ein einzelnes Video aus einer Playlist
+    return u.startswith("http") and (("list=" in u and "youtube." in u and "v=" not in u)
                                      or ("soundcloud.com" in u and "/sets/" in u)
                                      or ("bandcamp.com" in u and "/album/" in u))
 
@@ -195,7 +200,7 @@ def _find_clean_version(q, js=None):
                 continue
             return e.get("url") or ("https://www.youtube.com/watch?v=" + e["id"])
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     return None
 
 
@@ -269,7 +274,7 @@ def yt_to_mp3(url, progress):
     try:
         os.remove(src)
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     if info.get("thumbnail"):
         save_cover_from_url(dst, info["thumbnail"])  # YouTube-Vorschaubild als Cover
     return dst, title
@@ -398,7 +403,7 @@ def check_song(path):
                     if ku in ("TIT2", "TITLE", "\xa9NAM") and not title:
                         title = txt
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     title_raw = title
     if re.search(r"\bexplicit\b", base + " " + title, re.I) or explicit_tag:
         return dict(flag=True, why="als „Explicit“ gekennzeichnet")
@@ -516,7 +521,24 @@ class Ring:
         return out
 
 
-class LiveCensor:
+class _ReportMixin:
+    def _report(self, a, word, prob):
+        """Jedes gepiepte Wort genau einmal melden (die Fenster ueberlappen sich, daher Doppelte filtern)."""
+        cb = self.on_hit
+        if cb is None:
+            return
+        key = a // (SR // 2)
+        if key in self._reported or key - 1 in self._reported or key + 1 in self._reported:
+            return
+        self._reported.append(key)
+        del self._reported[:-64]
+        try:
+            cb(self.name, word.strip(), prob >= 0.6)
+        except Exception:
+            _log.debug("Zensur-Meldung", exc_info=True)
+
+
+class LiveCensor(_ReportMixin):
     """Ringpuffer fuer App-/Discord-Ton mit Live-Zensur.
     Aus: verhaelt sich wie ein normaler Ring (kaum Verzoegerung).
     An: haelt den Ton ein paar Sekunden zurueck, eine Spracherkennung hoert mit und
@@ -525,8 +547,11 @@ class LiveCensor:
     HOT = ("fuck", "fucking", "shit", "bitch", "nigga", "motherfucker", "dick", "pussy", "ass",
            "Scheiße", "Fotze", "Hurensohn", "Wichser", "Schlampe", "Fick")
 
-    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2), vad=False):
+    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2), vad=False, name=""):
         self.model_name, self.win_s, self.step_s, self.gate, self.vad = model, win, step, gate, vad
+        self.name = name             # z. B. "Mikro" – fuer den Zensur-Verlauf
+        self.on_hit = None           # Funktion(name, wort, sicher): wird bei jedem gepiepten Wort gerufen
+        self._reported = []
         self.pad_pre, self.pad_post = pad      # Sicherheitsabstand um das Wort (Zeitstempel sind nicht exakt)
         self.size = SR * seconds
         self.buf = np.zeros((self.size, 2), np.float32)
@@ -687,10 +712,10 @@ class LiveCensor:
                 if k in hit:
                     a = start_abs + int((w.start - self.pad_pre) * SR)
                     b = start_abs + int((w.end + self.pad_post) * SR)
-                    new.append((a, b))
+                    new.append((a, b, w.word, getattr(w, "probability", 1.0)))
             if new:
                 with self.lock:
-                    for a, b in new:
+                    for a, b, word, prob in new:
                         key = a // (SR // 2)  # jedes Wort nur einmal als "zu spaet" zaehlen
                         if b <= self.rabs:
                             if key not in self._late_seen:
@@ -710,6 +735,7 @@ class LiveCensor:
                         if not dup:
                             self.cuts.append((a, b))
                             self.count += 1
+                            self._report(a, word, prob)   # nur wirklich gepiepte Woerter in den Verlauf
             spd = f" · Erkennung {self.took:.1f} s"
             if self.slow:
                 self.status = f"aktiv – PC zu langsam{spd} → Verzögerung auf {self.took + self.step_s + 0.8:.1f} s stellen"
@@ -1305,7 +1331,7 @@ class NoiseSuppressor:
         self.inbuf = np.zeros(self.N, np.float32)
         self.pend = np.zeros(0, np.float32)
         self.ola = np.zeros(self.N, np.float32)
-        self.outq = np.zeros(self.N, np.float32)
+        self.outq = np.zeros(self.H, np.float32)   # H reicht als Puffer -> Gesamtverzoegerung genau N
         self.P = np.full(nb, 1e-7)
         self.noise = np.full(nb, 1e-7)
         self.g = np.ones(nb)
@@ -1429,13 +1455,13 @@ class Engine:
         self.comp2 = Compressor(target=0.40, max_gain=5.0)   # Mega-Boost: maximal laut
         self.boost = 0  # 0 = aus, 1 = Boost, 2 = Mega-Boost
         self.sfx = SfxPlayer()
-        self.app_ring = LiveCensor()  # Ton einer anderen App (z. B. Spotify), optional live zensiert
+        self.app_ring = LiveCensor(name="Spotify / App")  # Ton einer anderen App (z. B. Spotify), optional live zensiert
         self.hear_beep = True         # False = du hoerst bei zensierten Songs das Original
         self.app_vol = 0.8
         self.app_on = False
-        self.mic_lc = LiveCensor(seconds=20, model="tiny", win=2.5, step=0.3, gate=0.01, pad=(0.35, 0.35), vad=True)  # eigenes Mikro
+        self.mic_lc = LiveCensor(seconds=20, model="tiny", win=2.5, step=0.3, gate=0.01, pad=(0.35, 0.35), vad=True, name="Mikro")  # eigenes Mikro
         self.mic_lc.delay = 2.0
-        self.dc_ring = LiveCensor()   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
+        self.dc_ring = LiveCensor(name="Discord-Call")   # Discord-Call (Stimmen deiner Freunde) -> Roblox, optional live zensiert
         self.dc_vol = 1.0
         self.dc_on = False
         self.ptt = False              # Push-to-Talk: Mikro nur, solange die Taste gedrueckt ist
@@ -1477,7 +1503,7 @@ class Engine:
                 s.stop()
                 s.close()
             except Exception:
-                pass
+                _log.debug("ignoriert", exc_info=True)
         self.streams = []
 
     @property
@@ -1615,7 +1641,7 @@ def find_cover(path, title_hint=None):
                             f.write(mf.tags[k].data)
                         return dst
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     q = title_hint or _clean_title(os.path.splitext(os.path.basename(path))[0])
     q = re.sub(r"\((official|lyric|audio|video|music)[^)]*\)", "", q, flags=re.I).strip()
     try:
@@ -1631,7 +1657,7 @@ def find_cover(path, title_hint=None):
                 f.write(data)
             return dst
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     return None
 
 
@@ -1666,7 +1692,7 @@ def list_audio_apps():
             seen.add(p.pid)
             apps.append((p.pid, name))
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     return sorted(apps, key=lambda a: a[1].lower())
 
 
@@ -1683,14 +1709,14 @@ def find_discord_pids():
             if p is not None and p.name().lower() in DISCORD_NAMES and p.pid not in pids:
                 pids.append(p.pid)
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     try:
         import psutil
         for p in psutil.process_iter(["name"]):
             if (p.info["name"] or "").lower() in DISCORD_NAMES and p.pid not in pids:
                 pids.append(p.pid)
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     return pids
 
 
@@ -1738,7 +1764,7 @@ class MultiCapture:
                         if e > 0.003:
                             self.last_data = _t.time()
                 except Exception:
-                    pass
+                    _log.debug("ignoriert", exc_info=True)
             try:
                 try:
                     t = Cap(pid, on_data=on_data, resample_quality="fast")
@@ -1759,7 +1785,7 @@ class MultiCapture:
                 t.stop()
                 t.close()
             except Exception:
-                pass
+                _log.debug("ignoriert", exc_info=True)
         self.taps, self.energy, self.active, self.level = {}, {}, None, 0.0
 
 
@@ -1787,7 +1813,7 @@ class AppCapture:
                 if a.size:
                     self.ring.write(a.reshape(-1, 2))
             except Exception:
-                pass
+                _log.debug("ignoriert", exc_info=True)
         try:
             try:
                 self.tap = Cap(pid, on_data=on_data, resample_quality="fast")
@@ -1807,7 +1833,7 @@ class AppCapture:
                 self.tap.stop()
                 self.tap.close()
             except Exception:
-                pass
+                _log.debug("ignoriert", exc_info=True)
         self.tap = None
         self.pid = None
 
@@ -1901,7 +1927,7 @@ def get_lyrics(path):
                 d = json.load(fh)
             return dict(synced=[tuple(x) for x in d.get("synced", [])], plain=d.get("plain"))
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     synced = fetch_synced_lyrics(path)
     plain = None
     if not synced:
@@ -1925,7 +1951,7 @@ def cached_words(path):
             with open(f, encoding="utf-8") as fh:
                 return json.load(fh)
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     return None
 
 
@@ -1938,7 +1964,7 @@ def transcribe_words(path, progress, hot=(), lang=None):
             with open(cfile, encoding="utf-8") as fh:
                 return json.load(fh)
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     model = _whisper_model(progress)
     progress("🎤 Erkenne Songtext …" if not lang else "🎤 Zweiter Durchgang (Englisch) …")
     kw = dict(word_timestamps=True, vad_filter=False, beam_size=5)
@@ -2019,7 +2045,7 @@ def find_bad_words(path, progress, lyrics_hint=""):
             tw = list(transcribe_words(path, progress, hot, lang="en"))
             hit = bad_word_indices([w["w"] for w in tw])
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
     for k, w in enumerate(tw):
         if k in hit:
             hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["w"]))
@@ -2103,7 +2129,7 @@ def check_update(timeout=6):
         if _vtuple(info.get("version", "0")) > _vtuple(VERSION):
             return info
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     return None
 
 
@@ -2133,13 +2159,44 @@ def install_update(info, progress):
         with open(os.path.join(BASE_DIR, "requirements.txt"), encoding="utf-8") as f:
             old_req = f.read()
     except Exception:
-        pass
-    for name in staged:   # erst jetzt ersetzen (alte Version als .bak behalten)
-        dst = os.path.join(BASE_DIR, name)
-        if os.path.exists(dst):
-            shutil.copy2(dst, dst + ".bak")
-        shutil.copy2(os.path.join(tmp, name), dst)
+        _log.debug("ignoriert", exc_info=True)
+    new_files = [n for n in staged if not os.path.exists(os.path.join(BASE_DIR, n))]
+    # Markierung fuer den Starter: startet die neue Version nicht, holt er diese Dateien aus *.bak zurueck
+    with open(os.path.join(BASE_DIR, "update_pending.json"), "w", encoding="utf-8") as f:
+        json.dump({"version": info.get("version"), "from": VERSION, "files": staged, "new": new_files,
+                   "at": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+    for name in staged:   # alte .bak von frueheren Updates weg, damit nie eine uralte Version zurueckkommt
+        try:
+            os.remove(os.path.join(BASE_DIR, name + ".bak"))
+        except FileNotFoundError:
+            pass
+    done = []
+    try:
+        for name in staged:   # erst jetzt ersetzen (alte Version als .bak behalten)
+            dst = os.path.join(BASE_DIR, name)
+            if os.path.exists(dst):
+                shutil.copy2(dst, dst + ".bak")
+            shutil.copy2(os.path.join(tmp, name), dst)
+            done.append(name)
+    except Exception:
+        # mitten im Ersetzen gescheitert (z. B. Virenscanner) -> sofort alles zurueck, Markierung weg
+        for name in done:
+            dst = os.path.join(BASE_DIR, name)
+            try:
+                if os.path.exists(dst + ".bak"):
+                    os.replace(dst + ".bak", dst)
+                elif name in new_files:
+                    os.remove(dst)
+            except Exception:
+                _log.error("Zuruecksetzen von %s fehlgeschlagen", name, exc_info=True)
+        try:
+            os.remove(os.path.join(BASE_DIR, "update_pending.json"))
+        except Exception:
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     shutil.rmtree(tmp, ignore_errors=True)
+    logging.getLogger("cleanvc.update").info("Update %s installiert (%s)", info.get("version"), ", ".join(staged))
     if "requirements.txt" in staged:
         with open(os.path.join(BASE_DIR, "requirements.txt"), encoding="utf-8") as f:
             if f.read() != old_req:

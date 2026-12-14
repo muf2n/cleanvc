@@ -3,12 +3,16 @@ import os
 import re
 import sys
 import json
+import logging
+import time
 import socket
 import secrets
 import threading
 import urllib.request
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+_log = logging.getLogger("cleanvc.extras")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -270,7 +274,7 @@ class Remote:
                 self.httpd.shutdown()
                 self.httpd.server_close()
             except Exception:
-                pass
+                _log.debug("ignoriert", exc_info=True)
         self.httpd = None
 
 
@@ -343,7 +347,7 @@ def _roblox_game_name(place_id):
             if data:
                 name = data[0].get("name")
     except Exception:
-        pass
+        _log.debug("ignoriert", exc_info=True)
     _place_names[place_id] = name
     return name
 
@@ -434,7 +438,7 @@ class DiscordStatus:
                 self.rpc.clear()
                 self.rpc.close()
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
         self.rpc = None
         self._last = None
         return True
@@ -642,7 +646,7 @@ class WishBot:
             import asyncio
             asyncio.run_coroutine_threadsafe(go(), loop)
         except Exception:
-            pass
+            _log.debug("ignoriert", exc_info=True)
 
     def stop(self):
         self.status = "aus"
@@ -652,5 +656,5 @@ class WishBot:
                 import asyncio
                 asyncio.run_coroutine_threadsafe(c.close(), loop)
             except Exception:
-                pass
+                _log.debug("ignoriert", exc_info=True)
         self.thread = None

@@ -905,7 +905,7 @@ class App(tk.Tk):
         self.join_on, self.join_owner, self.join_sound = V.BooleanVar(value=False), V.StringVar(value=""), V.StringVar(value="")
         self.ov_viz = V.BooleanVar(value=True)
         self.find_var, self.song_filter = V.StringVar(value=""), V.StringVar(value="all")
-        self.yt_clean = V.BooleanVar(value=True)
+        self.yt_clean = V.BooleanVar(value=False)
         self.smart_queue = V.BooleanVar(value=True)     # Zufall: keine Wiederholungen, Kuenstler wechseln
         self.rbx_rules = V.BooleanVar(value=True)
         self.rbx_guard = V.BooleanVar(value=True)
@@ -1060,7 +1060,8 @@ class App(tk.Tk):
         self.rbx_rules.set(c.get("rbx_rules", True))
         self.rbx_guard.set(c.get("rbx_guard", True))
         self.song_filter.set(c.get("song_filter", "all"))
-        self.yt_clean.set(c.get("yt_clean", True))
+        # ab 4.4: Standard ist die Original-Version (CleanVC zensiert selbst) – einmalig umstellen
+        self.yt_clean.set(bool(c.get("yt_clean", False)) if c.get("ytv2") else False)
         core.YT_CLEAN = self.yt_clean.get()
         core.ROBLOX_RULES = self.rbx_rules.get()
         # 🧠 Smart Censor: eigene Woerter, Ausnahmen, Empfindlichkeit (robust gegen kaputte Werte)
@@ -1099,7 +1100,7 @@ class App(tk.Tk):
                    game_profiles=self.cfg.get("game_profiles", {}), ov_layouts=self.cfg.get("ov_layouts", {}),
                    ov_layout_last=self.cfg.get("ov_layout_last", ""),
                    wish_on=self.wish_on.get(), wish_token=self.wish_token.get().strip(), join_on=self.join_on.get(),
-                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), rec_secs=self.cfg.get("rec_secs", 5), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(),
+                   join_owner=self.join_owner.get().strip(), join_sound=self.join_sound.get(), ov_viz=self.ov_viz.get(), rbx_rules=self.rbx_rules.get(), rec_secs=self.cfg.get("rec_secs", 5), mini_pos=self.cfg.get("mini_pos"), rbx_guard=self.rbx_guard.get(), mic_on_global=self.mic_on.get(), lyr_fix1=self.cfg.get("lyr_fix1", False), song_filter=self.song_filter.get(), yt_clean=self.yt_clean.get(), ytv2=True,
                    remote_key=self.cfg.get("remote_key"), wish_cfg=self.cfg.get("wish_cfg", {}),
                    remote_devices=extras.remote_cfg_devices(self) if extras else self.cfg.get("remote_devices", []),
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
@@ -5911,9 +5912,9 @@ class App(tk.Tk):
                              "besonders laute. Im Roblox-Modus: kein Boost/Mega, Musik höchstens "
                              f"{self.RBX_MAX_VOL} % und vor dem ersten Song eine Warnung. Für Musik lieber Discord nehmen.")
         self.switch(r, self.rbx_guard, lambda: (self._apply_guard(), self._save())).pack()
-        r = self.setting_row(box, "✅ Beim Laden die Clean-Version suchen", "Gibst du oben einen Songnamen ein, sucht CleanVC "
-                             "zuerst nach der Clean- bzw. Radio-Version. Gibt es keine, wird die normale geladen "
-                             "(und automatisch zensiert).")
+        r = self.setting_row(box, "✅ Beim Laden die Clean-Version suchen", "Aus (empfohlen): CleanVC lädt die Original-Version "
+                             "in guter Qualität und zensiert sie selbst. An: CleanVC sucht zuerst die Clean-/Radio-Version "
+                             "(die ist oft gekürzt oder schlechter).")
         self.switch(r, self.yt_clean, lambda: (setattr(core, "YT_CLEAN", self.yt_clean.get()), self._save())).pack()
         r = self.setting_row(box, "Ersetzen durch", "Was statt dem Schimpfwort zu hören ist.", last=True)
         self.seg(r, self.cen_mode, [("beep", "Piepton"), ("sound", "Eigener Sound"), ("silence", "Stille")]).pack()
@@ -6429,6 +6430,12 @@ class App(tk.Tk):
     def play_index(self, i, ask=True):
         if not (0 <= i < len(self.playlist)):
             return
+        # Doppelklick / doppelt ausgeloest: derselbe Song innerhalb kurzer Zeit -> nur einmal starten
+        now = time.time()
+        last = getattr(self, "_last_play", (None, 0.0))
+        if last[0] == self.playlist[i] and now - last[1] < 1.2:
+            return
+        self._last_play = (self.playlist[i], now)
         if ask and not self._guard_warn():
             return
         path = self.playlist[i]
@@ -6448,15 +6455,24 @@ class App(tk.Tk):
         nxt = self._peek_next(i)
         src = (self.checks.get(path) or {}).get("source")
 
+        self._play_req = getattr(self, "_play_req", 0) + 1
+        req = self._play_req
+        if not hasattr(self, "_load_lock"):
+            self._load_lock = threading.Lock()
+
         def work():
-            try:
-                if self.player.load(path, st, en, alt_path=src):
-                    self.hotq.put(("loaded", path))
-                if nxt:
-                    self.player.preload(nxt)
-            except Exception as e:
-                self.hotq.put(("error", f"{os.path.basename(path)}:\n{e}"))
-        threading.Thread(target=work, daemon=True).start()
+            # immer nur EIN Ladevorgang gleichzeitig; ist schon ein neuerer Klick da, wird dieser verworfen
+            with self._load_lock:
+                if req != self._play_req:
+                    return
+                try:
+                    if self.player.load(path, st, en, alt_path=src):
+                        self.hotq.put(("loaded", path))
+                    if nxt and req == self._play_req:
+                        self.player.preload(nxt)
+                except Exception as e:
+                    self.hotq.put(("error", f"{os.path.basename(path)}:\n{e}"))
+        threading.Thread(target=work, daemon=True, name="song-load").start()
         self._update_playerbar_info()
         for k in {old, i}:
             self._rerow(k)

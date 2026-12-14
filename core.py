@@ -183,7 +183,94 @@ def is_playlist_link(url):
                                      or ("bandcamp.com" in u and "/album/" in u))
 
 
-YT_CLEAN = True   # beim Laden per Name automatisch die Clean-Version suchen
+YT_CLEAN = False  # True: beim Laden per Name gezielt die Clean-Version suchen (Standard: Original, CleanVC zensiert)
+
+# Woerter im Titel, die auf eine "falsche" Version hindeuten (nur Abzug, wenn sie NICHT in der Suche stehen)
+_BAD_VERSION = [
+    (r"\bcover\b", 45), (r"\b(ai|a\.i\.)\b", 60), (r"\b(suno|udio)\b", 60), (r"\bremix\b", 35),
+    (r"sped\s*up|speed\s*up", 45), (r"\bslowed\b", 45), (r"\bnightcore\b", 50), (r"\b8d\b", 45),
+    (r"\bkaraoke\b", 60), (r"\binstrumental\b", 60), (r"\blive\b", 25), (r"\breaction\b", 60),
+    (r"\b\d+\s*(hour|hours|stunden?)\b", 60), (r"bass\s*boost", 40), (r"\breverb\b", 30), (r"\blo-?fi\b", 35),
+    (r"\bmashup\b", 40), (r"fan\s*made", 35), (r"\bextended\b", 20), (r"\bacoustic\b", 30),
+    (r"\bpiano\b", 30), (r"\bparody\b", 60), (r"\btutorial\b", 60), (r"\b(edit|audio edit)\b", 15),
+]
+
+
+def pick_best_version(entries, query, want_clean=False, duration=None):
+    """Waehlt aus YouTube-Suchergebnissen die passendste ORIGINAL-Version.
+    entries: Liste von dicts (title, channel/uploader, duration, url/id, view_count). Rueckgabe: Eintrag oder None."""
+    ql = (query or "").lower()
+    words = [w for w in re.findall(r"\w+", ql) if len(w) > 1 and w not in ("the", "and", "feat", "ft", "von", "official")]
+    artist = ql.split(" - ")[0].strip() if " - " in ql else ""
+    song = ql.split(" - ", 1)[1] if " - " in ql else ""
+    stop = ("the", "and", "feat", "ft", "von", "official", "a", "of")
+    song_words = [w for w in re.findall(r"\w+", song) if len(w) > 1 and w not in stop]
+    # Versions-Woerter, die der Nutzer AUSDRUECKLICH sucht (z. B. "remix", "live") muessen im Titel stehen
+    wanted = [pat for pat, _ in _BAD_VERSION if re.search(pat, ql)]
+    best, best_score = None, -1e9
+    for e in entries or []:
+        if not e:
+            continue
+        t = (e.get("title") or "").lower()
+        ch = (e.get("channel") or e.get("uploader") or "").lower()
+        hay = t + " " + ch
+        hit = sum(w in hay for w in words) / max(1, len(words))
+        if words and hit < 0.5:
+            continue
+        if song_words and sum(w in t for w in song_words) / len(song_words) < 0.6:
+            continue            # der Songtitel selbst muss im Videotitel stehen (sonst anderer Song vom Kuenstler)
+        if any(not re.search(pat, t) for pat in wanted):
+            continue            # gesuchte Version (Remix, Live …) fehlt
+        sc = 40 * hit
+        if ch.endswith(" - topic"):
+            sc += 30            # automatisch erstellter Original-Audio-Kanal (YouTube Music)
+        if "vevo" in ch:
+            sc += 20
+        if artist and artist.replace(" ", "") in ch.replace(" ", ""):
+            sc += 15
+        if re.search(r"official\s*(audio|music\s*video|video|lyric)", t):
+            sc += 10
+        for pat, pen in _BAD_VERSION:
+            if re.search(pat, t) and not re.search(pat, ql):
+                sc -= pen
+        is_clean = bool(re.search(r"\b(clean|radio edit|radio version|censored|zensiert)\b", t))
+        if want_clean:
+            sc += 50 if is_clean else -10
+        elif is_clean and not re.search(r"\bclean\b", ql):
+            sc -= 30            # lieber das Original – CleanVC zensiert selbst
+        d = e.get("duration") or 0
+        if d and d > 900:
+            continue
+        if duration and d:
+            sc -= min(40, abs(d - duration) / 2)
+        elif d:
+            if d < 90:
+                sc -= 15
+            elif d > 480:
+                sc -= 10
+        vc = e.get("view_count") or 0
+        if vc:
+            sc += min(10, math.log10(vc + 1))
+        if sc > best_score:
+            best, best_score = e, sc
+    return best if best is not None and best_score > 0 else None
+
+
+def _find_best_version(q, js=None, want_clean=False):
+    """Sucht auf YouTube die beste Version (Original, gute Qualitaet) und gibt den Link zurueck (oder None)."""
+    try:
+        import yt_dlp
+        opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+        if js:
+            opts["js_runtimes"] = js
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info("ytsearch10:" + q + (" clean version" if want_clean else ""), download=False)
+        e = pick_best_version(info.get("entries") or [], q, want_clean)
+        if e:
+            return e.get("url") or ("https://www.youtube.com/watch?v=" + e["id"])
+    except Exception:
+        _log.debug("Versionssuche", exc_info=True)
+    return None
 
 
 def _find_clean_version(q, js=None):
@@ -240,11 +327,10 @@ def yt_to_mp3(url, progress):
     if js:
         opts["js_runtimes"] = {js[0]: {"path": js[1]}}
     if not re.match(r"https?://", url):
-        if YT_CLEAN:
-            progress("🔎 Suche Clean-Version …")
-            cl = _find_clean_version(url, opts.get("js_runtimes"))
-            if cl:
-                url = cl
+        progress("🔎 Suche die beste Version …" if not YT_CLEAN else "🔎 Suche Clean-Version …")
+        best = _find_best_version(url, opts.get("js_runtimes"), want_clean=YT_CLEAN)
+        if best:
+            url = best
         if not re.match(r"https?://", url):
             url = "ytsearch1:" + url  # Name statt Link -> erstes YouTube-Suchergebnis
         opts["match_filter"] = lambda info, *a, **k: "zu lang (über 15 Min.)" if (info.get("duration") or 0) > 900 else None

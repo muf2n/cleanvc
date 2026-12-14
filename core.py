@@ -66,7 +66,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.4.1"
+VERSION = "4.4.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -98,16 +98,61 @@ except Exception:
 # Sexuelles, Drogen) - Deutsch + Englisch. Wortanfang zaehlt (z. B. "fuck" trifft auch "fucking").
 BAD_WORDS = [
     r"fuck", r"motherf", r"shit", r"bitch", r"nigg", r"cunt", r"puss(y|ies)", r"dick(s|head)?\b", r"cock(s)?\b",
-    r"whore", r"slut", r"hoes?\b", r"fag", r"retard", r"porn", r"blowjob", r"asshole", r"bastard", r"cocaine",
-    r"sex\b", r"tits?\b", r"titties", r"cum\b", r"horny", r"weed\b", r"blunt\b", r"xanax", r"lean\b",
-    r"fick", r"schei(ß|ss)", r"hurens", r"hure\b", r"nutte", r"fotze", r"wichs", r"schlampe", r"arschloch",
-    r"missgeburt", r"spast", r"schwuchtel", r"behindert", r"kokain", r"titten", r"muschi", r"pimmel", r"schwanz",
+    r"whore", r"slut", r"hoes?\b", r"fag(?:s|got|gots|gy)?\b", r"retard(?:ed)?\b", r"porn", r"blowjob", r"asshole", r"bastard", r"cocaine",
+    r"sex\b", r"(?<!')tits?\b", r"titties", r"cum\b", r"horny", r"weed\b", r"blunt\b", r"xanax", r"lean\b",
+    r"fick(?!le)", r"schei(ß|ss)", r"hurens", r"hure\b", r"nutte(?!lo)", r"fotze", r"wichs", r"schlampe", r"arschloch",
+    r"missgeburt", r"spast", r"schwuchtel", r"behindert", r"kokain", r"titten", r"muschi(?!o)", r"pimmel", r"schwanz",
     r"bumsen", r"koks\b", r"kiffen", r"opfer\b",
     # haeufige Formen, bei denen das Schimpfwort nicht am Wortanfang steht
     r"bullshit", r"dumbass", r"jackass", r"(?:ge|ver|abge)f(?:i|u)ck", r"wanker", r"twat\b",
     # Tuerkisch (oft auch im deutschen Voice-Chat): nur die haeufigsten
     r"amk\b", r"orospu", r"siktir", r"siker(?:im|sin)\b", r"yarr?ak", r"piç\b",
 ]
+
+# ── Weitere Sprachen (Woerter MIT Leerzeichen dazwischen: Wortanfang wird geprueft) ──
+# Vorsicht bei kurzen Woertern: es wird auch die Form OHNE Akzente geprueft (z. B. „coño“ → „cono“),
+# deshalb stehen Woerter, die ohne Akzent etwas Harmloses heissen, nur MIT Akzent bzw. mit \b drin.
+LANG_WORDS = {
+    "Spanisch": [r"mierda", r"joder\b", r"jodid[oa]s?\b", r"put[ao]s?\b", r"hijueputa", r"cabr[oó]n(?:es)?\b",
+                 r"pendej[oa]", r"gilipollas", r"coño\b", r"verga\b", r"chinga", r"culer[oa]", r"maric[oó]n",
+                 r"follar", r"zorra\b", r"carajo", r"malparid[oa]", r"concha tu", r"pinche\b"],
+    "Portugiesisch": [r"porra\b", r"caralho", r"buceta", r"fod(?:er|a-?se|e-?se|ido|ida)\b", r"merda\b", r"viado\b",
+                      r"arrombad[oa]", r"piroca", r"cuzão", r"puta que pariu"],
+    "Französisch": [r"putain", r"merde\b", r"connard", r"connasse", r"salope", r"encul", r"nique\b", r"niquer",
+                    r"ntm\b", r"pute\b", r"bâtard", r"couilles", r"bordel de merde"],
+    "Italienisch": [r"cazz[oi]\b", r"vaffanculo", r"fanculo", r"stronz", r"puttan", r"minchia", r"coglion",
+                    r"porca (?:puttana|troia|madonna)", r"figlio di puttana", r"bastardo"],
+    "Niederländisch": [r"kut\b", r"godverdomme", r"klootzak", r"tering\b", r"hoer\b", r"kankerlijer", r"mongool",
+                       r"teringlijer"],
+    "Polnisch": [r"kurw", r"pierdol", r"spierdal", r"wypierdal", r"jeban", r"jebać", r"jebie\b", r"zajeb", r"wyjeb",
+                 r"chuj", r"pizd", r"skurwysyn", r"dziwk"],
+    "Russisch": [r"хуй", r"хуе", r"хуя", r"нахуй", r"нахер", r"пизд", r"бля\b", r"блять", r"блядь", r"бляд",
+                 r"еба", r"ебу", r"ебл", r"ёба", r"заеб", r"уеб", r"выеб", r"сука\b", r"суки\b", r"мудак", r"пидор",
+                 r"пидар", r"залуп", r"говно", r"blyat", r"cyka\b", r"suka blyat", r"pizdec", r"nahui", r"nahuy"],
+    "Türkisch": [r"(?-i:amına)\b", r"amina koy", r"göt\b", r"götün", r"pezevenk", r"kahpe", r"gavat", r"ibne\b", r"sikik",
+                 r"sikeyim", r"oç\b"],
+    "Arabisch": [r"كس\b", r"كسم", r"كس امك", r"شرموط", r"منيوك", r"زب\b", r"زبي", r"ينعل", r"خرا\b",
+                 r"عرص", r"قحب", r"sharmouta", r"sharmoota", r"kos omak", r"kosomak", r"ayre\b"],
+    "Hindi": [r"bh?[ae]h?[ae]nch[oa]d", r"madarch[oa]d", r"chutiy[aeo]", r"gaand\b", r"bhosd", r"harami",
+              r"chod\b", r"lavde", r"lawde", r"चूतिया", r"चुतिया", r"मादरचोद", r"भेनचोद", r"बहनचोद", r"भोसड़", r"रंडी", r"गांडू", r"गांड़",
+              r"हरामी"],
+    "Vietnamesisch": [r"địt\b", r"đụ\b", r"đéo\b", r"lồn\b", r"cặc\b", r"đĩ\b", r"đù má", r"vãi lồn"],
+    "Tagalog": [r"putang ina", r"putangina", r"tangina", r"gago\b", r"tarantado", r"puki\b", r"kantot"],
+    "Indonesisch": [r"anjing\b", r"bangsat", r"kontol", r"memek", r"ngentot", r"jancuk", r"bajingan"],
+    "Japanisch (Lautschrift)": [r"kuso\b", r"chikush[oō]", r"chinko\b", r"chinpo\b", r"kichigai"],
+    "Koreanisch (Lautschrift)": [r"ssibal", r"shibal", r"sibal\b", r"gaesaekki", r"byeongsin", r"jiral\b"],
+}
+# Sprachen OHNE Leerzeichen zwischen den Woertern (Japanisch, Chinesisch, Thai) und Koreanisch (Endungen haengen
+# direkt am Wort): hier wird ueberall im Text gesucht, auch wenn die Spracherkennung ein Wort in Stuecke teilt.
+NOSPACE_WORDS = {
+    "Japanisch": [r"クソ(?!ン)", r"糞", r"ちくしょう", r"チクショウ", r"畜生", r"死ね", r"ファック(?!ス)", r"ビッチ", r"まんこ",
+                  r"マンコ", r"ちんこ", r"(?<![パガ])チンコ", r"ちんぽ", r"チンポ", r"セックス", r"キチガイ", r"きちがい", r"ぶっ殺"],
+    "Koreanisch": [r"씨발", r"씨바", r"시발(?!점)", r"씨팔", r"시팔", r"ㅅㅂ", r"ㅆㅂ", r"개새끼", r"개새기", r"새끼야", r"좆",
+                   r"병신", r"지랄", r"미친놈", r"미친년", r"엿먹어", r"니미", r"썅", r"존나", r"졸라", r"꺼져"],
+    "Chinesisch": [r"操你", r"肏", r"他妈的", r"他媽的", r"妈的", r"媽的", r"傻逼", r"傻屄", r"屌", r"婊子", r"鸡巴",
+                   r"雞巴", r"王八蛋", r"草泥马", r"卧槽", r"我操", r"日你", r"去死", r"贱人", r"賤人"],
+    "Thai": [r"เหี้ย", r"ควย", r"เย็ด", r"สัส", r"ไอ้สัตว์", r"อีดอก"],
+}
 YT_DIR = os.path.join(os.path.expanduser("~"), "Music", "CleanVC Downloads")
 _NOWIN = 0x08000000  # CREATE_NO_WINDOW
 
@@ -372,7 +417,12 @@ def yt_to_mp3(url, progress):
     return dst, title
 
 
-BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS) + r")", re.I)
+BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS + [w for ws in LANG_WORDS.values() for w in ws]) + r")", re.I)
+# kurze Woerter, die MIT Akzent etwas Harmloses heissen (vietn. „cụm“, „tít“, „hòe“, türk. „küt“) -> nicht gefaltet pruefen
+_NOFOLD = frozenset(("cum", "tit", "tits", "hoe", "hoes", "sex", "lean", "dick", "dicks", "cock", "cocks", "kut"))
+NOSPACE_RE = re.compile(r"(?:" + "|".join(w for ws in NOSPACE_WORDS.values() for w in ws) + r")")
+FILTER_LANGUAGES = ("Englisch", "Deutsch", "Türkisch") + tuple(k for k in LANG_WORDS if "(" not in k and k != "Türkisch") \
+    + tuple(NOSPACE_WORDS)
 
 # ── Roblox-Regeln (Community Standards): zusaetzlich zu Schimpfwoertern ──
 # Einzelne Woerter
@@ -576,9 +626,15 @@ def is_bad_word(w):
     if not w or is_allowed(w):
         return False
     custom_re, strict = _CUSTOM_RE, SENS == "streng"   # EINMAL lesen (Thread-sicher)
+    if NOSPACE_RE.search(unicodedata.normalize("NFC", w)):   # nur Originalschrift (Faltung wuerde マンゴー → マンコ machen)
+        return True
+    low = w.lower()
     for v, strict_only in _variants(w, strict):
         if not strict_only:
-            if BAD_RE.search(v) or (ROBLOX_RULES and _RBX_RE.search(v)):
+            folded = v != w and v != low
+            if any(not (folded and m.group(0).lower() in _NOFOLD) for m in BAD_RE.finditer(v)):
+                return True
+            if ROBLOX_RULES and _RBX_RE.search(v):
                 return True
             if custom_re is not None and custom_re.search(word_key(v)):
                 return True
@@ -616,6 +672,14 @@ def bad_word_indices(words):
     out = {i for i, w in enumerate(words) if is_bad_word(w)}
     if not words:
         return out
+    # Japanisch/Chinesisch/Koreanisch: die Spracherkennung teilt Woerter oft in einzelne Zeichen („ク“ „ソ“) ->
+    # Woerter ohne Leerzeichen aneinanderhaengen und darin suchen
+    pos, text = [], ""
+    for w in words:
+        pos.append((len(text), len(text) + len(w)))
+        text += w
+    for m in NOSPACE_RE.finditer(text):
+        out.update(i for i, (a, b) in enumerate(pos) if a < m.end() and b > m.start())
     custom_phrase_re, allow_phrase_re = _CUSTOM_PHRASE_RE, _ALLOW_PHRASE_RE   # EINMAL lesen (Thread-sicher)
     for a, b, _ in _phrase_hits(words, [custom_phrase_re]):
         out.update(range(a, b + 1))
@@ -670,7 +734,7 @@ def lyric_bad_words(text, roblox=None):
     text = text or ""
     f = fold_word(text)
     custom_re, custom_phrase_re = _CUSTOM_RE, _CUSTOM_PHRASE_RE   # EINMAL lesen (Thread-sicher)
-    swear = (_rx_words(BAD_RE, text) | _rx_words(custom_re, f) | _rx_words(custom_phrase_re, f)
+    swear = (_rx_words(BAD_RE, text) | {m.group(0) for m in NOSPACE_RE.finditer(text)} | _rx_words(custom_re, f) | _rx_words(custom_phrase_re, f)
              | _rx_words(custom_re, f.translate(_LEET)))   # eigene Woerter wie „a$$“ (Schluessel „ass“)
     if SENS == "streng":
         swear |= _rx_words(_STRICT_RE, f)

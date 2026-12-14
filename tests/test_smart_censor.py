@@ -65,8 +65,10 @@ def test_custom_phrase():
 
 
 def test_custom_words_with_special_chars():
-    core.set_word_lists(["c++", "a.b"], [])
-    assert core.is_bad_word("a.b")
+    # Review 4: Schluessel unter 3 Zeichen („c++“→„c“, „a.b“→„ab“) werden abgelehnt (sonst piept „a/an/as“)
+    res = core.set_word_lists(["c++", "a.b", "x.y.z"], [])
+    assert list(res.rejected) == ["c++", "a.b"]
+    assert core.is_bad_word("x.y.z") and not core.is_bad_word("a.b")
 
 
 def test_clean_word_list_robust():
@@ -74,8 +76,8 @@ def test_clean_word_list_robust():
     assert core.clean_word_list(123) == []
     assert core.clean_word_list(["a", "A", "  ", 5, None, "b  c"]) == ["a", "b c"]
     assert core.clean_word_list("eins, zwei\ndrei") == ["eins", "zwei", "drei"]
-    custom, allow = core.set_word_lists("x", {"bad": 1})
-    assert custom == ["x"] and allow == []
+    custom, allow = core.set_word_lists("xyz", {"bad": 1})
+    assert custom == ["xyz"] and allow == []
 
 
 def test_text_bad_spans_respects_lists():
@@ -159,9 +161,11 @@ def test_add_allow_word_strips_markers_and_dedupes():
     assert core.add_allow_word("  ", []) == ([], "")
 
 
-def test_false_alarm_flow(tmp_path):
+def test_false_alarm_flow(tmp_path, monkeypatch):
     cvapp = pytest.importorskip("cvapp")
     App = cvapp.App
+    # Review 4: „Fehlalarm“ fragt jetzt nach – hier mit „Ja“ beantworten
+    monkeypatch.setattr(cvapp.messagebox, "askyesno", lambda *a, **k: True)
 
     class Fake:
         pass

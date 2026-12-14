@@ -30,7 +30,10 @@ import core
 import cvlog
 _log = cvlog.setup(core.VERSION)
 import diagnose
-import stats as cvstats
+try:
+    import stats as cvstats   # 📊 Statistik (fehlt evtl. nach einem unvollstaendigen Update)
+except Exception:
+    cvstats = None
 try:
     import assistant          # 🧭 Hilfe (regelbasiert)
 except Exception:             # z. B. Datei fehlt nach einem unvollstaendigen Update
@@ -1061,7 +1064,9 @@ class App(tk.Tk):
         core.YT_CLEAN = self.yt_clean.get()
         core.ROBLOX_RULES = self.rbx_rules.get()
         # 🧠 Smart Censor: eigene Woerter, Ausnahmen, Empfindlichkeit (robust gegen kaputte Werte)
-        core.set_word_lists(c.get("custom_words"), c.get("allow_words"))
+        _wl = core.set_word_lists(c.get("custom_words"), c.get("allow_words"))
+        if getattr(_wl, "rejected", ()):
+            _log.info("Eigene Wörter verworfen (zu kurz/ungültig): %s", list(_wl.rejected))
         self.cen_sens.set(c.get("cen_sens") if c.get("cen_sens") in core.SENS_LEVELS else "normal")
         self._apply_sens()
         self.after(2500, self._sync_censored_playlists)
@@ -1836,6 +1841,8 @@ class App(tk.Tk):
         now = _t.time()
         dt = now - getattr(self, "_st_last", now)
         self._st_last = now
+        if not self._st_enabled():          # „Statistik sammeln“ aus (oder Modul fehlt) -> nichts zaehlen
+            return
         if not (self.player.playing and 0 <= self.current < len(self.playlist)) or dt > 2:
             return
         p = self.playlist[self.current]
@@ -2353,22 +2360,38 @@ class App(tk.Tk):
                 self._render_chips()
 
     def _artist_of(self, p):
+        """Kuenstler fuer Smart Queue – im Tk-Thread NUR aus dem Dateinamen (+ Cache). Steht keiner im Namen,
+        liest der Hintergrund-Worker (_cover_worker) die Tags und fuellt _artist_tags (beim naechsten Mal da)."""
         cache = self.__dict__.setdefault("_artist_cache", {})
-        if p in cache:
-            return cache[p]
-        a = core.artist_from_name(p)
-        if not a and core.mutagen is not None:              # kein "Kuenstler - Titel" im Namen -> Tags lesen
-            try:
-                mf = core.mutagen.File(p)
-                for k in (list(mf.tags.keys()) if mf is not None and mf.tags is not None else []):
-                    if str(k).upper() in ("TPE1", "ARTIST", "\xa9ART"):
-                        v = mf.tags[k]
-                        a = core.norm_artist(v.text[0] if hasattr(v, "text") and v.text else v)
-                        break
-            except Exception:
-                _log.debug("ignoriert", exc_info=True)
-        cache[p] = a
-        return a
+        a = cache.get(p)
+        if a is None:
+            a = cache[p] = core.artist_from_name(p) or ""
+        if a:
+            return a
+        tags = self.__dict__.setdefault("_artist_tags", {})
+        if p in tags:
+            return tags[p]
+        pend = self.__dict__.setdefault("_artist_pending", set())
+        q = getattr(self, "coverq", None)
+        if core.mutagen is not None and q is not None and p not in pend:
+            pend.add(p)
+            q.put(("artist", p))
+        return ""
+
+    @staticmethod
+    def _artist_from_tags(p):
+        """Kuenstler aus den Tags (langsam: Datei oeffnen) – nur im Hintergrund-Thread aufrufen."""
+        if core.mutagen is None:
+            return ""
+        try:
+            mf = core.mutagen.File(p)
+            for k in (list(mf.tags.keys()) if mf is not None and mf.tags is not None else []):
+                if str(k).upper() in ("TPE1", "ARTIST", "\xa9ART"):
+                    v = mf.tags[k]
+                    return core.norm_artist(v.text[0] if hasattr(v, "text") and v.text else v) or ""
+        except Exception:
+            _log.debug("ignoriert", exc_info=True)
+        return ""
 
     def _smart_next(self, cands):
         """Zufall mit Smart Queue (Auswahl-Regeln stehen in core.smart_pick)."""
@@ -5417,12 +5440,23 @@ class App(tk.Tk):
     # Zaehlen + Auswerten steckt in stats.py (reine Funktionen); hier nur Anbindung und Anzeige.
     ST_WD = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
+    def _st_enabled(self):
+        """Statistik zaehlen? Nur mit Statistik-Modul und wenn „Statistik sammeln“ an ist."""
+        d = getattr(self, "st_data", None)
+        return cvstats is not None and bool(d) and bool(d.get("on", True))
+
     def _st_init(self):
+        self.st_period = tk.StringVar(value="7")
+        self._st_last_t = self._st_saved = time.time()
+        if cvstats is None:             # Modul fehlt -> Statistik still ueberspringen
+            _log.warning("stats.py fehlt – Statistik ist aus")
+            self.st_data = {"on": False}
+            self._st_dirty = False
+            self.st_on = tk.BooleanVar(value=False)
+            return
         self.st_data = cvstats.load()
         self._st_dirty = cvstats.migrate_cfg(self.st_data, getattr(self, "stats", {}))   # alte Top-10 uebernehmen
         self.st_on = tk.BooleanVar(value=self.st_data.get("on", True))
-        self.st_period = tk.StringVar(value="7")
-        self._st_last_t = self._st_saved = time.time()
         if self.st_data.get("on", True):
             cvstats.add_session(self.st_data)
             self._st_dirty = True
@@ -5434,7 +5468,7 @@ class App(tk.Tk):
             return
         dt = min(now - self._st_last_t, 10)       # nach Standby o. Ae. keine riesigen Spruenge
         self._st_last_t = now
-        if self.st_data.get("on", True):
+        if self._st_enabled():
             if self.player.playing and 0 <= self.current < len(self.playlist):
                 cvstats.add_time(self.st_data, dt)
                 self._st_dirty = True
@@ -5446,7 +5480,7 @@ class App(tk.Tk):
 
     def _st_count(self, kind, value):
         d = getattr(self, "st_data", None)
-        if not d or not d.get("on", True):
+        if not self._st_enabled():
             return
         try:
             if kind == "play":
@@ -5461,12 +5495,17 @@ class App(tk.Tk):
 
     def _st_flush(self):
         self._st_saved = time.time()
+        if cvstats is None:
+            return
         if getattr(self, "_st_dirty", False) and hasattr(self, "st_data"):
             self._st_dirty = False
             if not cvstats.save(self.st_data):
                 _log.warning("Statistik nicht gespeichert")
 
     def _st_toggle(self):
+        if cvstats is None:
+            self.st_on.set(False)
+            return
         self.st_data["on"] = bool(self.st_on.get())
         self._st_dirty = True
         self._st_flush()
@@ -5474,6 +5513,8 @@ class App(tk.Tk):
         self._st_render()
 
     def _st_clear(self):
+        if cvstats is None:
+            return
         if not messagebox.askyesno(APP, "Die ganze Statistik löschen?\n\nWiedergabezeit, Top-Songs, Soundboard, "
                                         "Zensur und Spiele werden auf null gesetzt. Das kann man nicht rückgängig machen."):
             return
@@ -5506,6 +5547,10 @@ class App(tk.Tk):
         P = T["panel"]
         for w in inner.winfo_children():
             w.destroy()
+        if cvstats is None:
+            self.lbl(inner, "📊 Statistik-Modul fehlt – Update nochmal laden (Einstellungen → Update).", 10,
+                     muted=True).pack(anchor="w", pady=12, padx=4)
+            return
         per = self.st_period.get()
         s = cvstats.summary(self.st_data, per)
         g = tk.Frame(inner, bg=T["bg"])
@@ -5665,10 +5710,21 @@ class App(tk.Tk):
         """Verlauf fuer die Datei: ohne die echten (unmaskierten) Woerter."""
         return [{k: v for k, v in e.items() if k != "raw"} for e in self.cen_log if isinstance(e, dict)]
 
-    def cen_false_alarm(self, entry):
-        """„Fehlalarm“: das echte Wort kommt auf die Ausnahmeliste und wird nie wieder gepiept."""
+    def cen_false_alarm(self, entry, ask=True):
+        """„Fehlalarm“: das echte Wort kommt auf die Ausnahmeliste und wird nie wieder gepiept.
+        Vorher Rueckfrage (sonst hebt ein versehentlicher Klick die Zensur eines echten Schimpfworts auf)."""
         raw = entry.get("raw") if isinstance(entry, dict) else None
         if not raw:
+            return False
+        k = core.word_key(raw)
+        if not k:
+            return False
+        masked = core.censor(k)
+        if ask and not messagebox.askyesno(
+                APP, f"„{masked}“ wirklich nie mehr piepen?\n\nDas Wort kommt auf die Ausnahmeliste und wird "
+                     "danach weder live noch in Songs zensiert.\nRückgängig: Zensur-Tab → Smart Censor → „✅ Ausnahmen“ → "
+                     "Wort auswählen → －.",
+                parent=self if isinstance(self, tk.Misc) else None):
             return False
         allow, k = core.add_allow_word(raw)
         if not k:
@@ -5680,7 +5736,8 @@ class App(tk.Tk):
         self._save()
         self._render_cen_log()
         self._render_word_lists()
-        self.status_txt.set(f"✓ „{k}“ wird nicht mehr gepiept (Ausnahmeliste)")
+        self.status_txt.set(f"✓ „{masked}“ wird nicht mehr gepiept – rückgängig im Zensur-Tab unter „✅ Ausnahmen“ "
+                            "(Wort auswählen → －)")
         return True
 
     def clear_cen_log(self):
@@ -5736,11 +5793,17 @@ class App(tk.Tk):
             rk = {core.word_key(x) for x in (remove if isinstance(remove, (list, tuple)) else [remove])}
             cur = [x for x in cur if core.word_key(x) not in rk]
         if kind == "custom":
-            new, _ = core.set_word_lists(cur, core.ALLOW_WORDS)
+            res = core.set_word_lists(cur, core.ALLOW_WORDS)
+            new = res[0]
         else:
-            _, new = core.set_word_lists(core.CUSTOM_WORDS, cur)
+            res = core.set_word_lists(core.CUSTOM_WORDS, cur)
+            new = res[1]
         self._save()
         self._render_word_lists()
+        bad = list(getattr(res, "rejected", ()) or ())
+        if bad:
+            self.status_txt.set("⚠ Nicht übernommen (zu kurz/ungültig – mind. 3 Buchstaben): "
+                                + ", ".join(f"„{b}“" for b in bad[:5]) + (" …" if len(bad) > 5 else ""))
         return new
 
     def _render_word_lists(self):
@@ -6818,6 +6881,11 @@ class App(tk.Tk):
     def _cover_worker(self):
         while True:
             path = self.coverq.get()
+            if isinstance(path, tuple) and len(path) == 2 and path[0] == "artist":
+                p = path[1]                          # Smart Queue: Kuenstler aus Tags (nicht im Tk-Thread)
+                self.__dict__.setdefault("_artist_tags", {})[p] = self._artist_from_tags(p)
+                self.__dict__.setdefault("_artist_pending", set()).discard(p)
+                continue
             try:
                 if path not in self.durs:
                     self.durs[path] = sf.info(path).duration
@@ -6979,6 +7047,10 @@ class App(tk.Tk):
     def _restart_app(self, save=True):
         if save:
             self._save()
+        try:
+            self._st_flush()            # sonst gehen beim Update-Neustart bis zu 60 s Statistik verloren
+        except Exception:
+            _log.debug("Statistik beim Neustart nicht gespeichert", exc_info=True)
         try:
             self.appcap.stop()
             self.dccap.stop()

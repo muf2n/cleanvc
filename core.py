@@ -334,10 +334,14 @@ SENS = "normal"
 SENS_MIN_PROB = {"locker": 0.6, "normal": 0.0, "streng": 0.0}
 # Nur bei „streng“: aehnlich klingende / absichtlich verfremdete Schreibweisen
 STRICT_WORDS = [
-    r"fuk", r"fuc\b", r"fucc", r"phuc?k", r"fck", r"fcuk", r"fuq", r"fvck", r"fk\b", r"fking", r"effing",
+    # „fuck“ hier, damit „ffuck“ (gekuerzt → „fuck“) im Streng-Modus erkannt wird
+    r"fuck", r"fuk\b", r"fukk", r"fuk(?:ing|in|ed|er|s)\b", r"fuc\b", r"fucc", r"phuc?k", r"fck", r"fcuk", r"fuq",
+    r"fvck", r"fk\b", r"fking", r"effing",
     r"wtf\b", r"stfu\b", r"dafuq", r"mofo", r"mf\b", r"sht\b", r"shyt", r"shite?", r"biatch", r"beyotch", r"biotch",
-    r"btch", r"azz\b", r"a55", r"dik\b", r"puss\b",
-    r"fik(?:k|en|t)", r"figg", r"wix", r"wixx", r"huan\b", r"hurn\b", r"schei(?:s|ß)?\b", r"scheis\b", r"arsch\b",
+    r"btch", r"azz\b", r"a55", r"dik\b",
+    # „fik“/„fuk“ nur als ganzes Wort bzw. mit Doppel-k: sonst piepen „Fiktion“, „fiktiv“, „Fukushima“, „Fukuoka“
+    # („puss“ fehlt absichtlich: „Puss in Boots“)
+    r"fik(?:en|t)\b", r"fikk", r"figg", r"wix", r"wixx", r"huan\b", r"hurn\b", r"schei(?:s|ß)?\b", r"scheis\b", r"arsch\b",
     r"arschgesicht", r"kack", r"spasti", r"mistgeburt", r"hdf\b", r"fresse\b", r"f[-_.]?wort",
 ]
 _STRICT_RE = re.compile(r"\b(?:" + "|".join(STRICT_WORDS) + r")", re.I)
@@ -348,17 +352,34 @@ _ALLOW = frozenset()
 _ALLOW_PHRASE_RE = None
 
 
+# Echte deutsche Woerter, deren Umlaut beim Falten NICHT entfernt werden darf (sonst „schwänzen“ → „schwanz“)
+_KEEP_UMLAUT_RE = re.compile(r"schwänz")
+MIN_WORD_KEY = 3   # eigene Woerter muessen mind. so lang sein (sonst piept z. B. „a“ jedes „a/an/as“)
+
+
 def fold_word(w):
-    """Kleinschreibung, Akzente weg (é→e, ç→c, ı→i), lang gezogene Buchstaben kuerzen (fuuuck→fuck)."""
-    w = unicodedata.normalize("NFKD", (w or "").lower().replace("ı", "i"))
-    w = "".join(c for c in w if not unicodedata.combining(c))
-    return re.sub(r"(\w)\1{2,}", r"\1", w)
+    """Kleinschreibung, Akzente weg (é→e, ç→c, ı→i, ü→u), lang gezogene Buchstaben kuerzen (fuuuck→fuck).
+    Ausnahme: in „schwänz…“ (Schule schwänzen) bleibt das „ä“ erhalten."""
+    w = unicodedata.normalize("NFC", (w or "").lower().replace("ı", "i"))
+    keep = set()
+    for m in _KEEP_UMLAUT_RE.finditer(w):
+        keep.update(range(m.start(), m.end()))
+    out = []
+    for i, c in enumerate(w):
+        if i in keep:
+            out.append(c)
+        else:
+            out.append("".join(x for x in unicodedata.normalize("NFKD", c) if not unicodedata.combining(x)))
+    return re.sub(r"(\w)\1{2,}", r"\1", "".join(out))
 
 
 def word_key(w):
-    """Vergleichs-Schluessel fuer Ausnahmen: gefaltet, ohne Satzzeichen, Leerzeichen vereinheitlicht."""
+    """Vergleichs-Schluessel fuer Ausnahmen: gefaltet, Leet-Zeichen uebersetzt ($→s, @→a, 1→i …),
+    ohne Satzzeichen, Leerzeichen vereinheitlicht."""
     w = re.sub(r"\((?:songtext|geschätzt)\)", "", (w or "").lower())
-    return " ".join(re.sub(r"[^\w@'\-]", "", p).strip("'-") for p in fold_word(w).split()).strip()
+    # „!“ nur mitten im Wort als „i“ werten („sh!t“), am Ende ist es ein Satzzeichen („discord!“)
+    w = re.sub(r"!+(?![\w$@!])", "", fold_word(w)).translate(_LEET)
+    return " ".join(re.sub(r"[^\w'\-]", "", p).strip("'-") for p in w.split()).strip()
 
 
 def clean_word_list(items, maxn=300, maxlen=60):
@@ -389,20 +410,35 @@ def _phrase_re(keys):
                                              for k in sorted(keys, key=len, reverse=True)) + r")(?!\w)", re.I)
 
 
+class WordLists(tuple):
+    """(eigene Woerter, Ausnahmen) – zusaetzlich .rejected: abgelehnte eigene Woerter (zu kurz/ungueltig)."""
+    rejected = ()
+
+
+def custom_word_ok(w):
+    """Taugt der Eintrag als eigenes Schimpfwort? (Schluessel ohne Leerzeichen mind. MIN_WORD_KEY Zeichen)"""
+    return len(word_key(w).replace(" ", "")) >= MIN_WORD_KEY
+
+
 def set_word_lists(custom=(), allow=()):
-    """Eigene Woerter und Ausnahmen setzen (baut die Erkennung neu). Gibt die bereinigten Listen zurueck."""
+    """Eigene Woerter und Ausnahmen setzen (baut die Erkennung neu). Gibt die bereinigten Listen zurueck
+    (als WordLists: entpacken wie ein Paar; .rejected = abgelehnte eigene Woerter, z. B. „a$$“ ist ok, „(?i)“ nicht)."""
     global CUSTOM_WORDS, ALLOW_WORDS, _CUSTOM_RE, _CUSTOM_PHRASE_RE, _ALLOW, _ALLOW_PHRASE_RE
     custom, allow = clean_word_list(custom), clean_word_list(allow)
+    rejected = [c for c in custom if not custom_word_ok(c)]
+    custom = [c for c in custom if custom_word_ok(c)]
     ck = [word_key(c) for c in custom]
     singles = [k for k in ck if " " not in k]
-    _CUSTOM_RE = (re.compile(r"(?<!\w)(?:" + "|".join(re.escape(k) for k in sorted(singles, key=len, reverse=True))
-                             + r")(?:s|es|e|en|er|n|ing|z)?(?!\w)", re.I) if singles else None)
-    _CUSTOM_PHRASE_RE = _phrase_re([k for k in ck if " " in k])
+    custom_re = (re.compile(r"(?<!\w)(?:" + "|".join(re.escape(k) for k in sorted(singles, key=len, reverse=True))
+                            + r")(?:s|es|e|en|er|n|ing|z)?(?!\w)", re.I) if singles else None)
     ak = [word_key(a) for a in allow]
-    _ALLOW = frozenset(k for k in ak if " " not in k)
-    _ALLOW_PHRASE_RE = _phrase_re([k for k in ak if " " in k])
+    # erst alles fertig bauen, dann zuweisen (andere Threads lesen die Regex gleichzeitig)
+    _CUSTOM_RE, _CUSTOM_PHRASE_RE = custom_re, _phrase_re([k for k in ck if " " in k])
+    _ALLOW, _ALLOW_PHRASE_RE = frozenset(k for k in ak if " " not in k), _phrase_re([k for k in ak if " " in k])
     CUSTOM_WORDS, ALLOW_WORDS = custom, allow
-    return custom, allow
+    res = WordLists((custom, allow))
+    res.rejected = tuple(rejected)
+    return res
 
 
 def set_sensitivity(level):
@@ -418,7 +454,8 @@ def min_prob(level=None):
 def is_allowed(w):
     """True, wenn das Wort auf der Ausnahmeliste steht (wird dann nie gepiept)."""
     k = word_key(w)
-    return bool(k) and (k in _ALLOW or bool(_ALLOW_PHRASE_RE and _ALLOW_PHRASE_RE.fullmatch(k)))
+    allow, phrase_re = _ALLOW, _ALLOW_PHRASE_RE   # je EINMAL lesen (Tk-Thread kann die Listen gerade tauschen)
+    return bool(k) and (k in allow or bool(phrase_re is not None and phrase_re.fullmatch(k)))
 
 
 def add_allow_word(word, allow=None):
@@ -432,16 +469,19 @@ def add_allow_word(word, allow=None):
     return allow, k
 
 
-def _variants(w):
+def _variants(w, strict=None):
+    """Schreibweisen, die geprueft werden: [(wort, nur_streng)]. Die um Doppelbuchstaben gekuerzte Form
+    („Leann“ → „lean“) wird nur gegen die Streng-Liste geprueft, nie gegen die normalen Schimpfwoerter."""
+    strict = (SENS == "streng") if strict is None else strict
     f = fold_word(w)
-    out = [w] if f == w.lower() else [w, f]
-    if SENS == "streng":
+    out = [(w, False)] if f == w.lower() else [(w, False), (f, False)]
+    if strict:
         g = re.sub(r"[^\w]", "", f.translate(_LEET))
-        if g and g not in out:
-            out.append(g)
+        if g and all(g != v for v, _ in out):
+            out.append((g, False))
         d = re.sub(r"(\w)\1+", r"\1", g)
-        if d and d not in out:
-            out.append(d)
+        if d and all(d != v for v, _ in out):
+            out.append((d, True))
     return out
 
 
@@ -449,12 +489,14 @@ def is_bad_word(w):
     w = (w or "").strip()
     if not w or is_allowed(w):
         return False
-    for v in _variants(w):
-        if BAD_RE.search(v) or (ROBLOX_RULES and _RBX_RE.search(v)):
-            return True
-        if _CUSTOM_RE is not None and _CUSTOM_RE.search(word_key(v)):
-            return True
-        if SENS == "streng" and _STRICT_RE.search(v):
+    custom_re, strict = _CUSTOM_RE, SENS == "streng"   # EINMAL lesen (Thread-sicher)
+    for v, strict_only in _variants(w, strict):
+        if not strict_only:
+            if BAD_RE.search(v) or (ROBLOX_RULES and _RBX_RE.search(v)):
+                return True
+            if custom_re is not None and custom_re.search(word_key(v)):
+                return True
+        if strict and _STRICT_RE.search(v):
             return True
     return False
 
@@ -488,7 +530,8 @@ def bad_word_indices(words):
     out = {i for i, w in enumerate(words) if is_bad_word(w)}
     if not words:
         return out
-    for a, b, _ in _phrase_hits(words, [_CUSTOM_PHRASE_RE]):
+    custom_phrase_re, allow_phrase_re = _CUSTOM_PHRASE_RE, _ALLOW_PHRASE_RE   # EINMAL lesen (Thread-sicher)
+    for a, b, _ in _phrase_hits(words, [custom_phrase_re]):
         out.update(range(a, b + 1))
     if ROBLOX_RULES:
         for a, last, txt in _phrase_hits(words, [_RBX_PHRASE_RE]):
@@ -509,7 +552,7 @@ def bad_word_indices(words):
                 run, cnt = [], 0
     # Ausnahmen gewinnen immer
     out = {i for i in out if not is_allowed(words[i])}
-    for a, b, _ in _phrase_hits(words, [_ALLOW_PHRASE_RE]):
+    for a, b, _ in _phrase_hits(words, [allow_phrase_re]):
         out.difference_update(range(a, b + 1))
     return out
 
@@ -523,13 +566,14 @@ def text_bad_spans(text):
 
 
 def _rx_words(rx, text):
-    """Treffer einer Liste im Text (klein), ohne Woerter von der Ausnahmeliste."""
+    """Treffer einer Liste im Text (klein), ohne Woerter von der Ausnahmeliste.
+    Geprueft wird nur das GANZE Wort (wie bei der Live-Zensur): Ausnahme „fuck“ gibt „fucking“ nicht frei."""
     out = set()
     if rx is None or not text:
         return out
     for m in rx.finditer(text):
         full = re.match(r"[\w'\-]*", text[m.start():]).group(0) or m.group(0)
-        if not is_allowed(full) and not is_allowed(m.group(0)):
+        if not is_allowed(full):
             out.add(m.group(0).lower())
     return out
 
@@ -539,7 +583,9 @@ def lyric_bad_words(text, roblox=None):
     roblox = ROBLOX_RULES if roblox is None else roblox
     text = text or ""
     f = fold_word(text)
-    swear = _rx_words(BAD_RE, text) | _rx_words(_CUSTOM_RE, f) | _rx_words(_CUSTOM_PHRASE_RE, f)
+    custom_re, custom_phrase_re = _CUSTOM_RE, _CUSTOM_PHRASE_RE   # EINMAL lesen (Thread-sicher)
+    swear = (_rx_words(BAD_RE, text) | _rx_words(custom_re, f) | _rx_words(custom_phrase_re, f)
+             | _rx_words(custom_re, f.translate(_LEET)))   # eigene Woerter wie „a$$“ (Schluessel „ass“)
     if SENS == "streng":
         swear |= _rx_words(_STRICT_RE, f)
     rbx = set()
@@ -877,72 +923,82 @@ class LiveCensor(_ReportMixin):
         last = self.wabs
         win, step = int(self.win_s * SR), int(self.step_s * SR)
         while self.enabled:
-            if self.wabs - last < step:
-                _t.sleep(0.15)
-                continue
-            last = self.wabs
-            n = min(win, last, self.size - SR)
-            with self.lock:
-                chunk = self._get(last - n, n)
-            start_abs = last - n
-            mono = chunk.mean(axis=1)
-            if float(np.sqrt(np.mean(mono ** 2))) < self.gate:
-                continue
-            g = np.gcd(SR, 16000)
-            m16 = signal.resample_poly(mono, 16000 // g, SR // g).astype(np.float32)
-            t0 = _t.time()
             try:
-                # schnell: keine Wiederholungs-Versuche (temperature fallback), kurze Ausgabe, kein Rauschen auswerten
-                kw = dict(word_timestamps=True, beam_size=1, best_of=1, temperature=0.0,
-                          condition_on_previous_text=False, compression_ratio_threshold=None,
-                          log_prob_threshold=None, no_speech_threshold=None, max_new_tokens=60,
-                          hotwords=self.hot_words(), vad_filter=self.vad,
-                          vad_parameters=dict(min_silence_duration_ms=150, speech_pad_ms=150))
-                try:
-                    segs, _ = model.transcribe(m16, **kw)
-                    words = [w for sg in segs for w in (sg.words or [])]
-                except TypeError:          # aeltere faster-whisper-Version
-                    for k in ("max_new_tokens", "hotwords", "vad_parameters"):
-                        kw.pop(k, None)
-                    segs, _ = model.transcribe(m16, **kw)
-                    words = [w for sg in segs for w in (sg.words or [])]
-            except Exception as e:
-                self.status = f"Fehler: {e}"
-                continue
-            took = _t.time() - t0
-            self.took = took if not self.took else self.took * 0.7 + took * 0.3
-            self.slow = self.took > max(0.3, self.delay - self.step_s - 0.8)
-            new = self.pick_hits(words, start_abs)
-            if new:
+                if self.wabs - last < step:
+                    _t.sleep(0.15)
+                    continue
+                last = self.wabs
+                n = min(win, last, self.size - SR)
                 with self.lock:
-                    for a, b, word, prob in new:
-                        key = a // (SR // 2)  # jedes Wort nur einmal als "zu spaet" zaehlen
-                        if b <= self.rabs:
-                            if key not in self._late_seen:
+                    chunk = self._get(last - n, n)
+                start_abs = last - n
+                mono = chunk.mean(axis=1)
+                if float(np.sqrt(np.mean(mono ** 2))) < self.gate:
+                    continue
+                g = np.gcd(SR, 16000)
+                m16 = signal.resample_poly(mono, 16000 // g, SR // g).astype(np.float32)
+                t0 = _t.time()
+                try:
+                    # schnell: keine Wiederholungs-Versuche (temperature fallback), kurze Ausgabe, kein Rauschen auswerten
+                    kw = dict(word_timestamps=True, beam_size=1, best_of=1, temperature=0.0,
+                              condition_on_previous_text=False, compression_ratio_threshold=None,
+                              log_prob_threshold=None, no_speech_threshold=None, max_new_tokens=60,
+                              hotwords=self.hot_words(), vad_filter=self.vad,
+                              vad_parameters=dict(min_silence_duration_ms=150, speech_pad_ms=150))
+                    try:
+                        segs, _ = model.transcribe(m16, **kw)
+                        words = [w for sg in segs for w in (sg.words or [])]
+                    except TypeError:          # aeltere faster-whisper-Version
+                        for k in ("max_new_tokens", "hotwords", "vad_parameters"):
+                            kw.pop(k, None)
+                        segs, _ = model.transcribe(m16, **kw)
+                        words = [w for sg in segs for w in (sg.words or [])]
+                except Exception as e:
+                    self.status = f"Fehler: {e}"
+                    continue
+                took = _t.time() - t0
+                self.took = took if not self.took else self.took * 0.7 + took * 0.3
+                self.slow = self.took > max(0.3, self.delay - self.step_s - 0.8)
+                try:
+                    new = self.pick_hits(words, start_abs)
+                except Exception:
+                    _log.exception("Live-Zensur: pick_hits fehlgeschlagen")
+                    new = []
+                if new:
+                    with self.lock:
+                        for a, b, word, prob in new:
+                            key = a // (SR // 2)  # jedes Wort nur einmal als "zu spaet" zaehlen
+                            if b <= self.rabs:
+                                if key not in self._late_seen:
+                                    self._late_seen.add(key)
+                                    self.late += 1
+                                continue          # zu spaet erkannt (schon gespielt)
+                            if a < self.rabs and key not in self._late_seen:
                                 self._late_seen.add(key)
-                                self.late += 1
-                            continue          # zu spaet erkannt (schon gespielt)
-                        if a < self.rabs and key not in self._late_seen:
-                            self._late_seen.add(key)
-                            self.late += 1    # Anfang schon gespielt -> nur Rest wird ueberpiept
-                        dup = any(a < c1 and b > c0 for c0, c1 in self.cuts)
-                        if dup:
-                            # gleiches Wort nochmal erkannt -> Bereich NICHT immer weiter vergroessern
-                            # (sonst wird aus einem kurzen Piep ein 2-Sekunden-Piep)
-                            maxlen = int(1.2 * SR)
-                            self.cuts = [(max(min(a, c0), c1 - maxlen), min(max(b, c1), c0 + maxlen))
-                                         if (a < c1 and b > c0) else (c0, c1) for c0, c1 in self.cuts]
-                        if not dup:
-                            self.cuts.append((a, b))
-                            self.count += 1
-                            self._report(a, word, prob)   # nur wirklich gepiepte Woerter in den Verlauf
-            spd = f" · Erkennung {self.took:.1f} s"
-            if self.slow:
-                self.status = f"aktiv – PC zu langsam{spd} → Verzögerung auf {self.took + self.step_s + 0.8:.1f} s stellen"
-            elif self.late:
-                self.status = f"aktiv{spd} – {self.late}× zu spät erkannt"
-            else:
-                self.status = "aktiv" + spd
+                                self.late += 1    # Anfang schon gespielt -> nur Rest wird ueberpiept
+                            dup = any(a < c1 and b > c0 for c0, c1 in self.cuts)
+                            if dup:
+                                # gleiches Wort nochmal erkannt -> Bereich NICHT immer weiter vergroessern
+                                # (sonst wird aus einem kurzen Piep ein 2-Sekunden-Piep)
+                                maxlen = int(1.2 * SR)
+                                self.cuts = [(max(min(a, c0), c1 - maxlen), min(max(b, c1), c0 + maxlen))
+                                             if (a < c1 and b > c0) else (c0, c1) for c0, c1 in self.cuts]
+                            if not dup:
+                                self.cuts.append((a, b))
+                                self.count += 1
+                                self._report(a, word, prob)   # nur wirklich gepiepte Woerter in den Verlauf
+                spd = f" · Erkennung {self.took:.1f} s"
+                if self.slow:
+                    self.status = f"aktiv – PC zu langsam{spd} → Verzögerung auf {self.took + self.step_s + 0.8:.1f} s stellen"
+                elif self.late:
+                    self.status = f"aktiv{spd} – {self.late}× zu spät erkannt"
+                else:
+                    self.status = "aktiv" + spd
+
+            except Exception as e:   # ein Fehler darf die Live-Zensur nicht still beenden
+                _log.exception("Live-Zensur: Fehler im Erkennungs-Durchlauf")
+                self.status = f"aktiv – Fehler: {e}"
+                _t.sleep(0.3)
 
 
 class PitchShifter:

@@ -1027,25 +1027,132 @@ _LP_160 = _lp2(160)
 
 
 class MusicFX:
-    """Musik-Effekte: Slowed + Reverb, Nightcore, Bass-Boost, Karaoke (Gesang raus)."""
+    """Musik-Effekte, frei kombinierbar: Tempo (Slowed/Nightcore), Hall, Bass-Boost, Karaoke, Echo, Tonhoehe.
+
+    Alte API bleibt: fx.mode = "slowed" usw. setzt ein fertiges Preset; fx.mode liest den passenden
+    Preset-Namen zurueck ("custom", wenn eine eigene Mischung aktiv ist)."""
     MODES = {"normal": "Normal", "slowed": "Slowed + Reverb", "nightcore": "Nightcore",
              "bass": "Bass-Boost", "karaoke": "Karaoke (ohne Gesang)"}
+    CUSTOM = "custom"
+    TEMPOS = {"normal": 1.0, "slowed": 0.85, "nightcore": 1.22}
+    DEFAULT = {"tempo": "normal", "reverb": False, "reverb_mix": 45, "bass": False, "bass_db": 9,
+               "karaoke": False, "echo": False, "echo_ms": 300, "echo_fb": 35, "echo_mix": 40,
+               "pitch": False, "pitch_st": 2}
+    PRESETS = {"normal": {}, "slowed": {"tempo": "slowed", "reverb": True, "reverb_mix": 45},
+               "nightcore": {"tempo": "nightcore"}, "bass": {"bass": True, "bass_db": 9},
+               "karaoke": {"karaoke": True}}
+    # (min, max) fuer Zahlen-Regler
+    RANGES = {"reverb_mix": (0, 100), "bass_db": (0, 12), "echo_ms": (120, 600), "echo_fb": (0, 70),
+              "echo_mix": (0, 100), "pitch_st": (-4, 4)}
 
     def __init__(self):
-        self.mode = "normal"
-        self._buf = np.zeros(SR, np.float32)     # Verlauf fuer den Hall
+        self._buf = np.zeros(SR, np.float32)     # (alt, ungenutzt; bleibt fuer Kompatibilitaet)
         self._combs = [(1557, 0.80), (1617, 0.79), (1491, 0.81), (1422, 0.82)]
-        self._cb = [np.zeros(d, np.float32) for d, _ in self._combs]
         self._ap = [(556, 0.5), (441, 0.5)]
-        self._apx = [np.zeros(d, np.float32) for d, _ in self._ap]
-        self._apy = [np.zeros(d, np.float32) for d, _ in self._ap]
-        self._bass = _shelf(100, 9.0, "low")
+        self._reset_reverb()
+        self._bass_db = None
         self._bz = np.zeros((2, 2))
         self._kz = np.zeros((2, 1))
+        self._eb = np.zeros((SR, 2), np.float32)     # Echo-Ringpuffer (1 s reicht fuer max. 600 ms)
+        self._ew = 0
+        self._ps = None                               # Tonhoehe: zwei PitchShifter (links/rechts), erst bei Bedarf
+        self._live = set()                            # Effekte, deren Verlauf gerade "warm" ist
+        self.state = dict(self.DEFAULT)
+
+    # ── Zustand ──
+    @classmethod
+    def clean_state(cls, d):
+        """Macht aus beliebigen (auch kaputten/alten) Daten einen gueltigen Effekt-Zustand."""
+        s = dict(cls.DEFAULT)
+        if isinstance(d, str):
+            d = cls.PRESETS.get(d, {})
+        if not isinstance(d, dict):
+            return s
+        if d.get("tempo") in cls.TEMPOS:
+            s["tempo"] = d["tempo"]
+        for k in ("reverb", "bass", "karaoke", "echo", "pitch"):
+            if k in d:
+                s[k] = bool(d[k])
+        for k, (lo, hi) in cls.RANGES.items():
+            try:
+                v = float(d[k])
+                if v == v:                            # kein NaN
+                    s[k] = min(hi, max(lo, v))
+            except (KeyError, TypeError, ValueError):
+                pass
+        return s
+
+    def get_state(self):
+        return dict(self.state)
+
+    def set_state(self, d):
+        self.state = self.clean_state(d)
+
+    def set(self, key, value):
+        """Einen einzelnen Wert aendern (z. B. fx.set("echo", True), fx.set("bass_db", 6))."""
+        s = dict(self.state)
+        s[key] = value
+        if key == "tempo" and value not in self.TEMPOS:
+            s[key] = "normal"
+        self.state = self.clean_state(s)
+
+    @property
+    def mode(self):
+        for k, p in self.PRESETS.items():
+            if self.state == self.clean_state(p):
+                return k
+        return "normal" if not self.active else self.CUSTOM
+
+    @mode.setter
+    def mode(self, m):
+        self.state = self.clean_state(self.PRESETS.get(m, {}))
+
+    @property
+    def active(self):
+        s = self.state
+        return (s["tempo"] != "normal" or s["karaoke"] or (s["reverb"] and s["reverb_mix"] > 0)
+                or (s["bass"] and s["bass_db"] > 0) or (s["echo"] and s["echo_mix"] > 0)
+                or (s["pitch"] and round(s["pitch_st"] * 2) != 0))
+
+    def describe(self):
+        """Kurzer Text fuer die Statuszeile, z. B. "Slowed + Hall 45 % + Echo"."""
+        m = self.mode
+        if m in self.MODES:
+            return self.MODES[m]
+        s, parts = self.state, []
+        if s["tempo"] != "normal":
+            parts.append(self.MODES[s["tempo"]].split(" ")[0])
+        if s["reverb"]:
+            parts.append(f"Hall {int(s['reverb_mix'])} %")
+        if s["bass"]:
+            parts.append(f"Bass +{int(s['bass_db'])} dB")
+        if s["karaoke"]:
+            parts.append("Karaoke")
+        if s["echo"]:
+            parts.append("Echo")
+        if s["pitch"]:
+            parts.append(f"Tonhöhe {s['pitch_st']:+g}")
+        return " + ".join(parts) or "Normal"
 
     @property
     def rate(self):
-        return {"slowed": 0.85, "nightcore": 1.22}.get(self.mode, 1.0)
+        return self.TEMPOS.get(self.state["tempo"], 1.0)
+
+    # ── Bausteine ──
+    def _reset_reverb(self):
+        self._cb = [np.zeros(d, np.float32) for d, _ in self._combs]
+        self._apx = [np.zeros(d, np.float32) for d, _ in self._ap]
+        self._apy = [np.zeros(d, np.float32) for d, _ in self._ap]
+
+    def _warm(self, name, on):
+        """True, wenn der Effekt gerade erst eingeschaltet wurde (dann alten Verlauf leeren)."""
+        if not on:
+            self._live.discard(name)
+            return False
+        if name in self._live:
+            return False
+        self._live.add(name)
+        return True
 
     def _reverb(self, x):
         out = np.zeros_like(x)
@@ -1069,26 +1176,153 @@ class MusicFX:
             out[i:i + k] = y
         return out
 
+    def _echo(self, x, ms, fb, mix):
+        """Echo mit Rueckkopplung: Ringpuffer, blockweise vektorisiert (Teilbloecke <= Verzoegerung)."""
+        D = max(1, int(SR * ms / 1000))
+        size = len(self._eb)
+        out = np.empty_like(x)
+        for i in range(0, len(x), D):
+            xi = x[i:i + D]
+            idx = (self._ew + np.arange(len(xi))) % size
+            d = self._eb[(idx - D) % size]
+            self._eb[idx] = xi + fb * d
+            out[i:i + len(xi)] = xi + mix * d
+            self._ew = (self._ew + len(xi)) % size
+        return out
+
+    def _pitch(self, x, st):
+        if self._ps is None:
+            self._ps = [PitchShifter(win_ms=60), PitchShifter(win_ms=60)]
+        r = float(2.0 ** (st / 12.0))
+        cols = []
+        for c, ps in enumerate(self._ps):
+            ps.ratio = r
+            cols.append(ps.process(np.ascontiguousarray(x[:, c])))
+        return np.stack(cols, axis=1)
+
     def process(self, chunk):
-        m = self.mode
-        if m == "normal" or chunk is None:
+        if chunk is None:
             return chunk
-        if m == "slowed":
-            mono = chunk.mean(axis=1).astype(np.float32)
-            wet = self._reverb(mono)
-            return (chunk * 0.8 + wet[:, None] * 0.45).astype(np.float32)
-        if m == "bass":
-            y, self._bz = signal.lfilter(self._bass[0], self._bass[1], chunk, axis=0, zi=self._bz)
-            return (y * 0.75).astype(np.float32)
-        if m == "karaoke":
-            side = (chunk[:, 0] - chunk[:, 1]) * 0.5
-            mid = (chunk[:, 0] + chunk[:, 1]) * 0.5
+        s = self.state
+        on_k = s["karaoke"]
+        on_p = s["pitch"] and round(s["pitch_st"] * 2) != 0
+        on_b = s["bass"] and s["bass_db"] > 0
+        on_e = s["echo"] and s["echo_mix"] > 0
+        on_r = s["reverb"] and s["reverb_mix"] > 0
+        if self._warm("pitch", on_p):
+            self._ps = None
+        if self._warm("bass", on_b):
+            self._bz = np.zeros((2, 2))
+        if self._warm("echo", on_e):
+            self._eb[:] = 0
+        if self._warm("reverb", on_r):
+            self._reset_reverb()
+        if self._warm("karaoke", on_k):
+            self._kz = np.zeros((2, 1))
+        if not (on_k or on_p or on_b or on_e or on_r):
+            return chunk
+        y = chunk
+        if on_k:
+            side = (y[:, 0] - y[:, 1]) * 0.5
+            mid = (y[:, 0] + y[:, 1]) * 0.5
             b, a = _LP_160
             low, self._kz[:, 0] = signal.lfilter(b, a, mid, zi=self._kz[:, 0])
-            y = (side * 1.4 + low).astype(np.float32)
-            return np.stack([y, y], axis=1)
-        return chunk
+            k = (side * 1.4 + low).astype(np.float32)
+            y = np.stack([k, k], axis=1)
+        if on_p:
+            y = self._pitch(y, s["pitch_st"])
+        if on_b:
+            db = float(s["bass_db"])
+            if db != self._bass_db:
+                self._bass = _shelf(100, db, "low")
+                self._bass_db = db
+            y, self._bz = signal.lfilter(self._bass[0], self._bass[1], y, axis=0, zi=self._bz)
+            y = y * (1.0 - db / 36.0)
+        if on_e:
+            y = self._echo(np.asarray(y, np.float32), s["echo_ms"], s["echo_fb"] / 100.0, s["echo_mix"] / 100.0)
+        if on_r:
+            mix = s["reverb_mix"] / 100.0
+            wet = self._reverb(y.mean(axis=1).astype(np.float32))
+            y = y * (1.0 - mix * 0.444) + wet[:, None] * mix
+        return np.asarray(y, np.float32)
 
+
+def fx_presets_to_json(presets):
+    """Eigene Effekt-Presets als JSON-Text (fuer Export)."""
+    import json
+    data = {n: MusicFX.clean_state(s) for n, s in (presets or {}).items() if str(n).strip()}
+    return json.dumps({"cleanvc_fx_presets": 1, "presets": data}, ensure_ascii=False, indent=2)
+
+
+def fx_presets_from_json(text):
+    """Liest exportierte Presets ein. Erlaubt auch {Name: Zustand} oder einen einzelnen Zustand.
+    Gibt {Name: Zustand} zurueck; wirft ValueError bei unbrauchbaren Daten."""
+    import json
+    try:
+        d = json.loads(text)
+    except Exception as ex:
+        raise ValueError("Keine gültige JSON-Datei") from ex
+    if not isinstance(d, dict):
+        raise ValueError("Unbekanntes Format")
+    if isinstance(d.get("presets"), dict):
+        d = d["presets"]
+    elif any(k in MusicFX.DEFAULT for k in d):
+        d = {"Importiert": d}
+    out = {}
+    for n, s in d.items():
+        if isinstance(s, dict) and str(n).strip():
+            out[str(n).strip()[:40]] = MusicFX.clean_state(s)
+    if not out:
+        raise ValueError("Keine Presets in der Datei gefunden")
+    return out
+
+
+# ── Soundboard-Seiten (Boards) ──
+ALL_BOARD = "Alle"
+DEFAULT_BOARDS = {"Memes": [], "Roblox": []}
+
+
+def clean_boards(d):
+    """cfg "sound_boards" pruefen: {Board: [Soundnamen]} (ohne "Alle", ohne Doppelte)."""
+    if not isinstance(d, dict):
+        return {k: list(v) for k, v in DEFAULT_BOARDS.items()}
+    out = {}
+    for name, items in d.items():
+        name = str(name).strip()
+        if not name or name == ALL_BOARD:
+            continue
+        seen = []
+        for s in items if isinstance(items, (list, tuple)) else []:
+            if isinstance(s, str) and s not in seen:
+                seen.append(s)
+        out[name] = seen
+    return out
+
+
+def board_indices(sounds, boards, active):
+    """Indizes der Sounds, die im Board `active` liegen ("Alle" / unbekanntes Board = alle)."""
+    if active == ALL_BOARD or active not in (boards or {}):
+        return list(range(len(sounds)))
+    names = set(boards[active])
+    return [i for i, s in enumerate(sounds) if s.get("name") in names]
+
+
+def boards_rename_sound(boards, old, new):
+    for items in boards.values():
+        for j, s in enumerate(items):
+            if s == old:
+                items[j] = new
+        seen = []
+        items[:] = [s for s in items if not (s in seen or seen.append(s))]
+
+
+def boards_remove_sound(boards, name, sounds=()):
+    """Sound aus allen Boards nehmen (nur, wenn kein anderer Sound gleich heisst)."""
+    if any(s.get("name") == name for s in sounds):
+        return
+    for items in boards.values():
+        while name in items:
+            items.remove(name)
 
 class Player:
     normalize = True      # alle Songs gleich laut

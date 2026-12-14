@@ -1,15 +1,17 @@
 {
- "version": "4.3.0",
- "notes": "Phase 3 + 4: 🏠 Übersicht, Symbol in der Taskleiste, 🎮 Spiel-Profile, 🖼 Overlay-Editor, 📱 Handy mit Mischpult/Soundboard und sicherem Koppeln, Discord !skip/!queue, ♥ Favoriten, 🕘 Zuletzt gespielt, schlaue Zufallswiedergabe, ✨ ähnliche Songs, 📊 Statistik, Smart Censor (eigene Wörter, Ausnahmen, Fehlalarm), 🧭 Hilfe.",
+ "version": "4.4.0",
+ "notes": "🌐 English / Sprachwahl (Einstellungen → Design) · 🎵 Songs per Name/Playlist laden jetzt die Original-Version (kein KI-Cover, kein Sped-up, keine Clean-Version) – CleanVC zensiert selbst · 🐞 Doppelklick startet einen Song nicht mehr doppelt.",
  "files": {
-  "cleanvc.py": "8f9bfd865a2a9d36c44cd112c05c15473e3e875e9f6e19833d5470d4caa990f3",
-  "cvapp.py": "1d374e73f36e9bfe39ce79f5da1978c61e790dc7028bab6ed76f98d994658e2b",
+  "cleanvc.py": "3571064b61944266fb997d51f259a6fc95b231190747741711ae931a7e62dc09",
+  "cvapp.py": "e8f54ab98437675e5b4f84ecc73896534711eaba8d9de463501a1911842670a5",
   "cvlog.py": "1cd5c05addda1b2963a8c852ac54dd48718370dcd036d7419e067bc2afcb7d85",
   "diagnose.py": "dd410be1d93b0d5e084be304b10f59a1019bc6a2f063a2987de8c000f40583bb",
-  "core.py": "ff13afcde9ffa77763deedf034c7baec08fdf486afbabb3ec3d0174b74083662",
-  "extras.py": "e71a7f26cc689f7bf6ac0450cc6a48a465e0cdfe0ae846fffdbbb8a28e58c054",
+  "core.py": "b75a6a4cad82ffd917fdd1011d733573b72db2728d4e54b8bacd34da0d135c01",
+  "extras.py": "f2e5f3f94ec542903ebb2ec1cf5208a273e7502d0df9f14fb292c6ad492e1594",
   "stats.py": "43c516eeda8db4cfad919976dfab30faafb5b59af52bd9e05c386200b0e92f91",
   "assistant.py": "c899f45742f366ee314f5acf2555408abd172306558ff59ef8f787ec7820b16b",
+  "i18n.py": "eeaa2c49b6f7486957dad3bad3a6194c73e11a8b569792c4aff64d3aef5abc41",
+  "translations_en.json": "c44c98c32db2f27b84a0ae54c8dbf157a7e0aa99306f5d3c84929ca999838fcb",
   "requirements.txt": "ed6904b3f609d5a244d96569db3f9e786c3ec9671559ad4c501f7bab451e0b39"
  }
 }

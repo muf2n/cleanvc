@@ -1255,5 +1255,7 @@
  "🚫 Nur {} darf Songs überspringen.": "🚫 Only {} can skip songs.",
  "🛡 Roblox-Schutz an: Musik höchstens {} %": "🛡 Roblox guard on: music max {} %",
  "🧼  Zensur": "🧼  Censor",
- "🩺  Diagnose": "🩺  Diagnostics"
+ "🩺  Diagnose": "🩺  Diagnostics",
+ "Suche die beste Version …": "Searching for the best version …",
+ "Aus (empfohlen): CleanVC lädt die Original-Version in guter Qualität und zensiert sie selbst. An: CleanVC sucht zuerst die Clean-/Radio-Version (die ist oft gekürzt oder schlechter).": "Off (recommended): CleanVC loads the original version in good quality and censors it itself. On: CleanVC looks for the clean/radio version first (often cut or lower quality)."
 }

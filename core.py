@@ -1484,6 +1484,253 @@ def ov_layout_apply(state, layout):
     return out
 
 
+# ═════════════════════════════ Musik: Favoriten, Verlauf, Smart Queue, Empfehlungen ═════════════════════════════
+FAV_VIEW = "♥ Favoriten"              # virtuelle Playlisten (werden nicht in "playlists" gespeichert)
+HIST_VIEW = "🕘 Zuletzt gespielt"
+VIRTUAL_VIEWS = (FAV_VIEW, HIST_VIEW)
+HIST_MAX = 50                         # so viele Songs merkt sich "Zuletzt gespielt"
+HIST_MIN_SECS = 30                    # ab so vielen Sekunden zaehlt ein Song als "gespielt"
+SMART_RECENT = 20                     # Smart Queue: diese letzten Songs moeglichst nicht wiederholen
+
+
+def clean_favorites(d):
+    """Favoriten aus der Konfiguration: Liste eindeutiger Pfade (robust gegen falsche Typen)."""
+    out = []
+    for p in d if isinstance(d, list) else []:
+        if isinstance(p, str) and p and p not in out:
+            out.append(p)
+    return out
+
+
+def toggle_favorite(favs, path):
+    """Herz an/aus. Rueckgabe: (neue Liste, ist_jetzt_Favorit)."""
+    favs = clean_favorites(favs)
+    if path in favs:
+        favs.remove(path)
+        return favs, False
+    favs.append(path)
+    return favs, True
+
+
+def clean_history(d):
+    """Verlauf aus der Konfiguration: [{"p": Pfad, "t": Zeitstempel}], neuester zuerst, ohne Doppelte."""
+    out, seen = [], set()
+    for e in d if isinstance(d, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("p"), str) or not e.get("p"):
+            continue
+        try:
+            t = int(e.get("t") or 0)
+        except (TypeError, ValueError):
+            t = 0
+        if e["p"] in seen:
+            continue
+        seen.add(e["p"])
+        out.append({"p": e["p"], "t": t})
+    return out[:HIST_MAX]
+
+
+def history_should_count(played_secs, ended, min_secs=HIST_MIN_SECS):
+    """Ein Song kommt erst in den Verlauf, wenn er mindestens 30 s lief oder bis zum Ende gespielt wurde."""
+    try:
+        return bool(ended) or float(played_secs) >= min_secs
+    except (TypeError, ValueError):
+        return bool(ended)
+
+
+def history_add(history, path, ts=None, limit=HIST_MAX):
+    """Song vorne in den Verlauf; ein frueherer Eintrag desselben Songs wird entfernt."""
+    ts = int(time.time() if ts is None else ts)
+    out = [e for e in clean_history(history) if e["p"] != path]
+    return ([{"p": path, "t": ts}] + out)[:limit]
+
+
+def ago_text(ts, now=None):
+    """Zeit kurz und einfach: "gerade eben", "vor 5 Min.", "vor 2 Std.", "gestern", "am 03.12."."""
+    if not ts:
+        return ""
+    now = time.time() if now is None else now
+    s = max(0, now - ts)
+    if s < 60:
+        return "gerade eben"
+    if s < 3600:
+        return f"vor {int(s // 60)} Min."
+    if s < 86400:
+        return f"vor {int(s // 3600)} Std."
+    if s < 2 * 86400:
+        return "gestern"
+    return time.strftime("am %d.%m.", time.localtime(ts))
+
+
+def artist_from_name(name):
+    """Kuenstler aus "Kuenstler - Titel" (Dateiname). Klein geschrieben, ohne "feat."; "" wenn unbekannt."""
+    base = os.path.splitext(re.split(r"[\\/]", str(name or ""))[-1])[0]
+    base = re.sub(r"\[[^\]]*\]", "", base)
+    if " - " not in base:
+        return ""
+    return norm_artist(base.split(" - ", 1)[0])
+
+
+def norm_artist(a):
+    """Kuenstlername vergleichbar machen: "Drake ft. Future" -> "drake"."""
+    a = re.split(r"\s(?:ft|feat|featuring|x|&|und|and)\.?\s|,", str(a or ""), maxsplit=1, flags=re.I)[0]
+    return re.sub(r"\s+", " ", a).strip(" -_|\"'").lower()
+
+
+def smart_pick(candidates, history, artist_of, rng=random, recent_n=SMART_RECENT):
+    """Naechsten Song fuer Zufallswiedergabe waehlen.
+
+    candidates: moegliche Songs (schon ohne gesperrte), history: zuletzt gespielte Songs (neuester zuerst,
+    der gerade laufende Song gehoert an Platz 0), artist_of: Funktion Song -> Kuenstler ("" = unbekannt).
+    Regeln (wenn moeglich): nicht den aktuellen Song, keiner der letzten ~20 Songs, nicht zweimal derselbe
+    Kuenstler direkt hintereinander. Sonst der am laengsten nicht gespielte Song."""
+    cands = list(dict.fromkeys(candidates))
+    if not cands:
+        return None
+    hist = [h for h in (history or []) if h is not None]
+    cur = hist[0] if hist else None
+    pool = [c for c in cands if c != cur] or cands
+    try:
+        last_artist = artist_of(cur) if cur is not None else ""
+    except Exception:
+        last_artist = ""
+
+    def other_artist(c):
+        if not last_artist:
+            return True
+        try:
+            return artist_of(c) != last_artist
+        except Exception:
+            return True
+    recent = set(hist[:recent_n + 1])          # der laufende Song + die letzten ~20
+    fresh = [c for c in pool if c not in recent]
+    for tier in ([c for c in fresh if other_artist(c)], fresh):
+        if tier:
+            return rng.choice(tier)
+    # alles schon kuerzlich gelaufen: den am laengsten nicht gespielten nehmen (Kuenstler-Wechsel bevorzugt)
+    pos = {h: i for i, h in reversed(list(enumerate(hist)))}
+    for tier in ([c for c in pool if other_artist(c)], pool):
+        if tier:
+            oldest = max(pos.get(c, len(hist)) for c in tier)
+            return rng.choice([c for c in tier if pos.get(c, len(hist)) == oldest])
+    return None
+
+
+# ── Empfehlungen ueber die oeffentliche Deezer-API (ohne Schluessel) ──
+DEEZER_API = "https://api.deezer.com"
+
+
+class RecError(Exception):
+    """Empfehlungen konnten nicht geladen werden (Text ist fuer den Nutzer gedacht)."""
+
+
+def deezer_fetch(url, timeout=12):
+    """Standard-Abruf: JSON von Deezer holen."""
+    req = urllib.request.Request(url, headers={"User-Agent": "CleanVC/" + VERSION, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _dz_data(js):
+    if not isinstance(js, dict):
+        raise RecError("Deezer hat eine unerwartete Antwort geschickt.")
+    if js.get("error"):
+        raise RecError("Deezer hat gerade keine Antwort – versuch es später nochmal.")
+    d = js.get("data")
+    return [x for x in d if isinstance(x, dict)] if isinstance(d, list) else []
+
+
+def parse_deezer_search(js):
+    """Erster Treffer der Suche -> dict(artist_id, artist, title) oder None."""
+    for t in _dz_data(js):
+        a = t.get("artist") if isinstance(t.get("artist"), dict) else {}
+        if a.get("id") and a.get("name"):
+            return dict(artist_id=a["id"], artist=str(a["name"]), title=str(t.get("title") or ""))
+    return None
+
+
+def parse_deezer_related(js):
+    """Aehnliche Kuenstler -> [(id, name)]."""
+    return [(a["id"], str(a["name"])) for a in _dz_data(js) if a.get("id") and a.get("name")]
+
+
+def parse_deezer_top(js, artist=""):
+    """Top-Songs eines Kuenstlers -> [dict(artist, title)]."""
+    out = []
+    for t in _dz_data(js):
+        title = str(t.get("title_short") or t.get("title") or "").strip()
+        a = t.get("artist") if isinstance(t.get("artist"), dict) else {}
+        name = str(a.get("name") or artist or "").strip()
+        if title and name:
+            out.append(dict(artist=name, title=title))
+    return out
+
+
+def song_query(path):
+    """Suchtext fuer einen Song aus dem Dateinamen: "Kuenstler - Titel" ohne Zusaetze wie (Official Video)."""
+    base = os.path.splitext(re.split(r"[\\/]", str(path or ""))[-1])[0]
+    return _clean_title(base) or base
+
+
+def recommend_similar(query, fetch=None, limit=8, exclude=(), per_artist=2):
+    """Aehnliche Songs zu einem Song/Kuenstler ueber Deezer.
+
+    fetch(url) -> JSON (fuer Tests austauschbar). exclude: schon vorhandene Songs ("Kuenstler - Titel").
+    Rueckgabe: dict(seed="Kuenstler", items=[dict(artist, title, name="Kuenstler - Titel")]). Fehler -> RecError."""
+    fetch = fetch or deezer_fetch
+    q = re.sub(r"\s+-\s+", " ", str(query or "")).strip()
+    if not q:
+        raise RecError("Kein Song ausgewählt.")
+
+    def get(path):
+        try:
+            return fetch(DEEZER_API + path)
+        except RecError:
+            raise
+        except Exception as e:
+            raise RecError("Keine Verbindung zu Deezer – bist du online?") from e
+    seed = parse_deezer_search(get("/search?q=" + urllib.parse.quote(q) + "&limit=5"))
+    if not seed:
+        raise RecError("Zu diesem Song hat Deezer nichts gefunden.")
+    have = {_rec_key(x) for x in exclude if x}
+    have.add(_rec_key(f"{seed['artist']} - {seed['title']}"))
+    items, seen = [], set()
+
+    def take(tracks, n):
+        k = 0
+        for t in tracks:
+            key = _rec_key(f"{t['artist']} - {t['title']}")
+            if key in have or key in seen:
+                continue
+            seen.add(key)
+            items.append(dict(t, name=f"{t['artist']} - {t['title']}"))
+            k += 1
+            if k >= n or len(items) >= limit:
+                return
+    related = parse_deezer_related(get(f"/artist/{seed['artist_id']}/related?limit=10"))
+    for aid, name in related[:max(1, limit // per_artist + 1)]:
+        if len(items) >= limit:
+            break
+        try:
+            take(parse_deezer_top(get(f"/artist/{aid}/top?limit=5"), name), per_artist)
+        except RecError:
+            if not items:
+                raise
+            break
+    if len(items) < limit:              # zu wenig aehnliche Kuenstler: weitere Hits vom selben Kuenstler
+        try:
+            take(parse_deezer_top(get(f"/artist/{seed['artist_id']}/top?limit=5"), seed["artist"]), limit - len(items))
+        except RecError:
+            pass
+    if not items:
+        raise RecError("Deezer kennt leider keine ähnlichen Songs dazu.")
+    return dict(seed=seed["artist"], items=items[:limit])
+
+
+def _rec_key(name):
+    t = _clean_title(str(name)).lower()
+    return re.sub(r"[^a-z0-9äöüß]+", "", t)
+
+
 class Player:
     normalize = True      # alle Songs gleich laut
 

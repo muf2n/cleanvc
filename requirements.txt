@@ -13,3 +13,5 @@ faster-whisper
 qrcode
 pypresence
 discord.py
+pystray
+psutil

@@ -114,8 +114,13 @@ def test_lockout_and_max_devices(server):
     r, _, _ = server
     for _ in range(r.LOCK_FAILS):
         get(r.port, "/api/pair?k=falsch")
-    assert get(r.port, f"/api/pair?k={r.key}")[0] == 429        # auch der richtige Schluessel ist kurz gesperrt
-    r._fails = []
+    assert get(r.port, f"/api/pair?k={r.key}")[0] == 200        # der PC selbst (127.0.0.1) wird nie gesperrt
+    r.revoke_all()
+    for _ in range(r.LOCK_FAILS):
+        r.check_key("falsch", "192.168.0.50")
+    assert r.pair(r.key, "", "192.168.0.50")[0] == 429             # fremde IP: auch der richtige Schluessel kurz gesperrt
+    assert r.pair(r.key, "", "192.168.0.51")[0] == 200             # andere Handys duerfen weiter koppeln
+    r.revoke_all()
     for _ in range(r.MAX_DEVICES):
         pair(r)
     assert get(r.port, f"/api/pair?k={r.key}")[0] == 409

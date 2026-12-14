@@ -40,7 +40,7 @@ def test_parser():
 
 
 def test_votes_needed():
-    assert [skip_votes_needed(n) for n in range(0, 9)] == [2, 1, 2, 2, 2, 3, 3, 4, 4]
+    assert [skip_votes_needed(n) for n in range(0, 9)] == [2, 2, 2, 2, 2, 3, 3, 4, 4]
 
 
 def test_cfg_and_text():

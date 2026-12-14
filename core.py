@@ -9,6 +9,7 @@ So funktioniert's:
 Benoetigt: VB-Audio Virtual Cable (kostenlos, vb-audio.com/Cable)
 Hotkeys (wenn Paket "keyboard" installiert): F8 Mikro an/aus, F9 Play/Pause, F10 naechster Song
 """
+import math
 import os
 import re
 import sys
@@ -1078,9 +1079,9 @@ class MusicFX:
         for k, (lo, hi) in cls.RANGES.items():
             try:
                 v = float(d[k])
-                if v == v:                            # kein NaN
+                if math.isfinite(v):                  # kein NaN/Infinity
                     s[k] = min(hi, max(lo, v))
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 pass
         return s
 
@@ -1341,6 +1342,42 @@ GAME_TARGETS = ("roblox", "discord")
 FX_PRESET_PREFIX = "preset:"
 
 
+def finite_int(x, dflt=None, lo=None, hi=None):
+    """Zahl aus der Config -> int (gerundet, begrenzt). NaN/Infinity/Muell -> dflt (nie OverflowError)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError, OverflowError):
+        return dflt
+    if not math.isfinite(v):
+        return dflt
+    if lo is not None:
+        v = max(lo, v)
+    if hi is not None:
+        v = min(hi, v)
+    try:
+        return int(round(v))
+    except (OverflowError, ValueError):
+        return dflt
+
+
+def drop_nonfinite(o):
+    """Geladene Config saeubern: Infinity/NaN (JSON erlaubt sie in Python) fallen aus Dicts weg,
+    damit ueberall der Standardwert greift; in Listen werden sie 0."""
+    if isinstance(o, float):
+        return o if math.isfinite(o) else 0.0
+    if isinstance(o, dict):
+        return {k: drop_nonfinite(v) for k, v in o.items() if not (isinstance(v, float) and not math.isfinite(v))}
+    if isinstance(o, list):
+        return [drop_nonfinite(v) for v in o]
+    return o
+
+
+def load_config_dict(f):
+    """Config-Datei lesen: kein Dict -> {}; nicht-endliche Zahlen entfernt."""
+    d = json.load(f)
+    return drop_nonfinite(d) if isinstance(d, dict) else {}
+
+
 def clean_game_profile(p):
     """Ein Spiel-Profil pruefen. Leere Felder fallen weg (= "nicht aendern")."""
     if not isinstance(p, dict):
@@ -1350,11 +1387,10 @@ def clean_game_profile(p):
         v = p.get(k)
         if isinstance(v, str) and v.strip():
             out[k] = v.strip()[:80]
-    try:
-        if p.get("volume") is not None and p.get("volume") != "":
-            out["volume"] = int(min(200, max(0, round(float(p["volume"])))))
-    except (TypeError, ValueError):
-        pass
+    if p.get("volume") is not None and p.get("volume") != "":
+        vol = finite_int(p.get("volume"), None, 0, 200)
+        if vol is not None:
+            out["volume"] = vol
     if p.get("target") in GAME_TARGETS:
         out["target"] = p["target"]
     return out
@@ -1437,16 +1473,10 @@ def clean_ov_widget(d, key, default_xy=(40, 40)):
     d = d if isinstance(d, dict) else {}
 
     def num(k, dflt, lo, hi):
-        try:
-            return int(min(hi, max(lo, round(float(d.get(k, dflt))))))
-        except (TypeError, ValueError):
-            return dflt
+        return finite_int(d.get(k, dflt), dflt, lo, hi)
 
     def pos(k, dflt):
-        try:
-            return int(d.get(k, dflt))
-        except (TypeError, ValueError):
-            return int(dflt)
+        return finite_int(d.get(k, dflt), int(dflt), -100000, 100000)
     return dict(x=pos("x", default_xy[0]), y=pos("y", default_xy[1]),
                 pinned=bool(d.get("pinned", key == "music")), show=bool(d.get("show", True)),
                 scale=num("scale", 100, *OV_SCALE), alpha=num("alpha", 82, *OV_ALPHA),

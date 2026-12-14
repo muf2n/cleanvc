@@ -1,4 +1,5 @@
 """CleanVC Extras: Handy-Fernbedienung, Spotify-Import, Sound-Pack, Autostart."""
+import math
 import os
 import re
 import sys
@@ -211,12 +212,16 @@ const COLS=['#e8505b','#f9a826','#14b8a6','#3b82f6','#8b5cf6','#ec4899','#22c55e
 const col=s=>COLS[[...s].reduce((a,ch)=>a+ch.charCodeAt(0),0)%COLS.length];
 const fmt=s=>{s=Math.max(0,Math.floor(s||0));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const esc=s=>String(s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const ue=s=>encodeURIComponent(String(s==null?'':s)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+const num=x=>{x=Number(x);return isFinite(x)?x:0};
+const key=s=>String(s).replace(/[^a-z0-9_]/gi,'');
+const cov=i=>'/api/cover?t='+ue(T)+'&i='+num(i)+'&s='+ue(S&&S.sig);
 const api=p=>fetch(p,{headers:{'X-CleanVC-Token':T},cache:'no-store'});
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',2200)}
 function gone(m){DEAD=true;$('gatemsg').textContent=m;$('gate').style.display='flex'}
 function pair(){return fetch('/api/pair?k='+encodeURIComponent(K),{cache:'no-store'}).then(r=>{if(!r.ok)throw r.status;return r.json()}).then(d=>{T=d.t;K=null;localStorage.setItem('cvt',T)})}
 function lost(){T='';localStorage.removeItem('cvt');if(!K)gone('Dieses Handy wurde in CleanVC getrennt. Scanne den QR-Code am PC neu.')}
-function c(a,v){if(DEAD)return;api('/api/cmd?c='+a+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(r=>{if(r.status==403)toast('🔒 Dafür hat dieses Handy keine Erlaubnis');else if(r.status==401)lost();setTimeout(load,200)}).catch(()=>{$('err').style.display='block'})}
+function c(a,v){if(DEAD)return;api('/api/cmd?c='+ue(a)+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(r=>{if(r.status==403)toast('🔒 Dafür hat dieses Handy keine Erlaubnis');else if(r.status==401)lost();setTimeout(load,200)}).catch(()=>{$('err').style.display='block'})}
 function tab(n){for(let i=1;i<5;i++)$('p'+i).classList.toggle('show',i==n);document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t==n))}
 function pl(i){c('playlist',i<0?'':S.playlists[i].n);tab(1)}
 function bd(i){c('board',S.boards[i])}
@@ -236,24 +241,24 @@ function render(d){$('err').style.display='none';if(!d.songs)return;S=d;const P=
  document.querySelectorAll('.m').forEach(b=>b.disabled=!P.music);document.querySelectorAll('.s').forEach(b=>b.disabled=!P.sfx);
  $('p1').classList.toggle('nope',!P.music);$('p2').classList.toggle('nope',!P.music);$('p3').classList.toggle('nope',!P.sfx);$('p4').classList.toggle('nope',!P.vol);
  const v=$('vol');v.disabled=!P.vol;if(d.guard)v.max=d.guard;else v.max=200;if(document.activeElement!==v){v.value=d.vol;$('vl').textContent=d.vol+'%'}
- const cu=d.cur>=0?'/api/cover?t='+T+'&i='+d.cur+'&s='+d.sig:'';
- if(cu!==render.cu){render.cu=cu;$('cov').style.backgroundImage=cu?'url('+cu+')':'';$('cov').textContent=cu?'':'♪';$('bgb').style.backgroundImage=cu?'url('+cu+')':''}
+ const cu=d.cur>=0?cov(d.cur):'';
+ if(cu!==render.cu){render.cu=cu;$('cov').style.backgroundImage=cu?'url("'+cu+'")':'';$('cov').textContent=cu?'':'♪';$('bgb').style.backgroundImage=cu?'url("'+cu+'")':''}
  const k1=[d.sig,d.cur,d.playing,P.music].join('|');
  if(k1!==render.k1){render.k1=k1;
-  $('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" '+(P.music?'':'disabled ')+'onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(/api/cover?t='+T+'&i='+i+'&s='+d.sig+')"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?'🔒 gesperrt (nicht jugendfrei)':esc(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">Noch keine Songs.<br>Lade am PC welche über YouTube.</div>'}
+  $('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" '+(P.music?'':'disabled ')+'onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(&quot;'+cov(i)+'&quot;)"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?'🔒 gesperrt (nicht jugendfrei)':esc(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">Noch keine Songs.<br>Lade am PC welche über YouTube.</div>'}
  const k2=JSON.stringify([d.playlists,d.view,P.music]);
  if(k2!==render.k2){render.k2=k2;const dis=P.music?'':'disabled ';
-  $('pls').innerHTML='<button class="song'+(d.view?'':' cur')+'" '+dis+'onclick="pl(-1)"><div class="th" style="background:#1db954">♪</div><div class="sn"><b>Alle Songs</b><small>'+d.total+' Songs</small></div></button>'+
-  (d.playlists||[]).map((p,i)=>'<button class="song'+(p.n==d.view?' cur':'')+'" '+dis+'onclick="pl('+i+')"><div class="th" style="background:'+col(p.n)+'">≡</div><div class="sn"><b>'+esc(p.n)+'</b><small>'+p.c+' Songs</small></div></button>').join('')}
+  $('pls').innerHTML='<button class="song'+(d.view?'':' cur')+'" '+dis+'onclick="pl(-1)"><div class="th" style="background:#1db954">♪</div><div class="sn"><b>Alle Songs</b><small>'+num(d.total)+' Songs</small></div></button>'+
+  (d.playlists||[]).map((p,i)=>'<button class="song'+(p.n==d.view?' cur':'')+'" '+dis+'onclick="pl('+i+')"><div class="th" style="background:'+col(p.n)+'">≡</div><div class="sn"><b>'+esc(p.n)+'</b><small>'+num(p.c)+' Songs</small></div></button>').join('')}
  const k3=JSON.stringify([d.boards,d.board,d.sounds,P.sfx]);
  if(k3!==render.k3){render.k3=k3;const dis=P.sfx?'':'disabled ';
   $('boards').innerHTML=(d.boards||[]).length>1?d.boards.map((b,i)=>'<button '+dis+'class="'+(b==d.board?'on':'')+'" onclick="bd('+i+')">'+esc(b)+'</button>').join(''):'';
-  $('sounds').innerHTML=(d.sounds||[]).length?d.sounds.map(s=>'<button '+dis+'class="tile" style="background:'+col(s.n)+'" onclick="c(\'sound\','+s.i+')">'+SPK+esc(s.n)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">Keine Sounds in diesem Board.</div>'}
+  $('sounds').innerHTML=(d.sounds||[]).length?d.sounds.map(s=>'<button '+dis+'class="tile" style="background:'+col(s.n)+'" onclick="c(\'sound\','+num(s.i)+')">'+SPK+esc(s.n)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">Keine Sounds in diesem Board.</div>'}
  const g=$('guard');g.style.display=d.guard?'block':'none';if(d.guard)g.textContent='🛡 Roblox-Schutz an: Musik höchstens '+d.guard+' %';
  const k4=JSON.stringify([(d.mix||[]).map(x=>[x.k,x.n,x.max]),P.vol,d.guard]);
  if(k4!==render.k4){render.k4=k4;const dis=P.vol?'':'disabled ';
-  $('mix').innerHTML=(d.mix||[]).map(x=>'<div class="mx"><div class="mxh"><b>'+esc(x.n)+'</b><span id="mv_'+x.k+'"></span></div><div class="mxr"><input '+dis+'type="range" id="mr_'+x.k+'" min="0" max="'+(x.k=='music'&&d.guard?d.guard:x.max)+'" oninput="$(\'mv_'+x.k+'\').textContent=this.value+\'%\'" onchange="mx(\''+x.k+'\',this.value)"><button '+dis+'class="mb" id="mm_'+x.k+'" aria-label="stumm" onclick="c(\'mute\',\''+x.k+'\')">🔇</button></div></div>').join('')}
- (d.mix||[]).forEach(x=>{const r=$('mr_'+x.k);if(!r)return;if(document.activeElement!==r){r.value=x.v;$('mv_'+x.k).textContent=x.mute?'stumm':x.v+'%'}$('mm_'+x.k).classList.toggle('on',!!x.mute)})}
+  $('mix').innerHTML=(d.mix||[]).map(x=>(x=Object.assign({},x,{k:key(x.k)}),x)).map(x=>'<div class="mx"><div class="mxh"><b>'+esc(x.n)+'</b><span id="mv_'+x.k+'"></span></div><div class="mxr"><input '+dis+'type="range" id="mr_'+x.k+'" min="0" max="'+num(x.k=='music'&&d.guard?d.guard:x.max)+'" oninput="$(\'mv_'+x.k+'\').textContent=this.value+\'%\'" onchange="mx(\''+x.k+'\',this.value)"><button '+dis+'class="mb" id="mm_'+x.k+'" aria-label="stumm" onclick="c(\'mute\',\''+x.k+'\')">🔇</button></div></div>').join('')}
+ (d.mix||[]).forEach(x=>{x=Object.assign({},x,{k:key(x.k)});const r=$('mr_'+x.k);if(!r)return;if(document.activeElement!==r){r.value=x.v;$('mv_'+x.k).textContent=x.mute?'stumm':x.v+'%'}$('mm_'+x.k).classList.toggle('on',!!x.mute)})}
 load();setInterval(load,1000);
 </script></body></html>"""
 
@@ -275,6 +280,15 @@ def ua_short(ua):
           "Firefox" if ("Firefox" in u or "FxiOS" in u) else "Chrome" if ("Chrome" in u or "CriOS" in u) else
           "Safari" if "Safari" in u else "Browser")
     return f"{dev} · {br}"
+
+
+def _fin(x):
+    """Zahl aus der Config -> endliche float >= 0 (inf/nan/Muell -> 0)."""
+    try:
+        x = float(x or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return x if math.isfinite(x) and x >= 0 else 0.0
 
 
 def _hash(tok):
@@ -299,7 +313,7 @@ class Remote:
         self.httpd = None
         self.devices = {}            # hash -> dict(id, name, ua, added, seen, perms)
         self._lock = threading.Lock()
-        self._fails = []
+        self._fails = {}             # Client-IP -> [Zeitpunkte falscher Schluessel]
 
     @staticmethod
     def new_key():
@@ -312,14 +326,16 @@ class Remote:
     # ── Geraete ──
     def load_devices(self, lst):
         out = {}
-        for d in lst or []:
+        for d in (lst if isinstance(lst, (list, tuple)) else []):
             try:
+                if not isinstance(d, dict):
+                    continue
                 h = str(d["h"])
                 if len(h) != 64:
                     continue
                 perms = {p: bool((d.get("perms") or {}).get(p, True)) for p in PERMS}
                 out[h] = dict(id=h[:12], name=str(d.get("name") or "Handy")[:40], ua=str(d.get("ua") or "")[:200],
-                              added=float(d.get("added") or 0), seen=float(d.get("seen") or 0), perms=perms)
+                              added=_fin(d.get("added")), seen=_fin(d.get("seen")), perms=perms)
             except Exception:
                 continue
         with self._lock:
@@ -337,24 +353,42 @@ class Remote:
             except Exception:
                 _log.debug("ignoriert", exc_info=True)
 
-    def _locked(self):
-        now = time.time()
-        self._fails = [t for t in self._fails if now - t < 60]
-        return len(self._fails) >= self.LOCK_FAILS
+    LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
-    def check_key(self, key):
+    @classmethod
+    def is_loopback(cls, ip):
+        return str(ip or "") in cls.LOOPBACK
+
+    def _locked(self, ip=""):
+        """Sperre pro Client-IP. Der PC selbst (127.0.0.1/::1, z. B. Stream Deck) wird nie gesperrt."""
+        if self.is_loopback(ip):
+            return False
+        now = time.time()
+        if not isinstance(self._fails, dict):
+            self._fails = {}
+        for k in list(self._fails):
+            lst = [t for t in self._fails[k] if now - t < 60]
+            if lst:
+                self._fails[k] = lst
+            else:
+                del self._fails[k]
+        return len(self._fails.get(str(ip or ""), ())) >= self.LOCK_FAILS
+
+    def check_key(self, key, ip=""):
         import hmac
         with self._lock:
-            if self._locked():
+            if self._locked(ip):
                 return None
-            ok = bool(key) and hmac.compare_digest(str(key).encode("utf-8"), self.key.encode("utf-8"))
-            if not ok:
-                self._fails.append(time.time())
+            ok = bool(key) and hmac.compare_digest(str(key).encode("utf-8"), str(self.key).encode("utf-8"))
+            if not ok and not self.is_loopback(ip):
+                ip = str(ip or "")
+                if ip in self._fails or len(self._fails) < 1000:       # Speicher begrenzen
+                    self._fails.setdefault(ip, []).append(time.time())
             return ok
 
-    def pair(self, key, ua=""):
+    def pair(self, key, ua="", ip=""):
         """Neues Handy koppeln. Rueckgabe: (http_code, token_oder_meldung)."""
-        ok = self.check_key(key)
+        ok = self.check_key(key, ip)
         if ok is None:
             return 429, "Zu viele Versuche"
         if not ok:
@@ -399,7 +433,7 @@ class Remote:
         with self._lock:
             self.devices = {}
             self.key = self.new_key()
-            self._fails = []
+            self._fails = {}
         self._notify("🔌 Alle Handys getrennt – neuer QR-Schlüssel erstellt")
         return self.key
 
@@ -418,21 +452,21 @@ class Remote:
     def handle(self, path, token="", ua="", ip=""):
         """Reine Logik einer GET-Anfrage. Rueckgabe: (code, body(bytes|str), content_type, cache)."""
         u = urllib.parse.urlparse(path)
-        q = urllib.parse.parse_qs(u.query)
+        q = urllib.parse.parse_qs(u.query, keep_blank_values=True)
         arg = lambda n, d="": q.get(n, [d])[0]
         txt = "text/plain; charset=utf-8"
         js = "application/json"
         if u.path == "/":
             return 200, PAGE, "text/html; charset=utf-8", False
         if u.path == "/api/pair":
-            code, res = self.pair(arg("k"), ua)
+            code, res = self.pair(arg("k"), ua, ip)
             if code != 200:
                 return code, json.dumps({"error": res}), js, False
             return 200, json.dumps({"t": res}), js, False
         token = token or arg("t")
         dev = self.device_for(token)
-        if dev is None and ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and arg("k"):
-            ok = self.check_key(arg("k"))          # nur vom PC selbst (Stream Deck): Schluessel = alle Rechte
+        if dev is None and self.is_loopback(ip) and arg("k"):
+            ok = self.check_key(arg("k"), ip)          # nur vom PC selbst (Stream Deck): Schluessel = alle Rechte
             if ok is None:
                 return 429, "Zu viele Versuche", txt, False
             if ok:
@@ -516,20 +550,39 @@ def make_remote(app):
     if getattr(app, "remote", None) is not None:
         return app.remote
     state = {"v": {}}
-    app._remote_cache = state
     r = Remote(lambda: state["v"], lambda c, v: app.hotq.put(("remote", (c, v))), get_cover=app._remote_cover,
                on_devices=lambda msg: app.hotq.put(("remote", ("_devices", msg))))
-    if app.cfg.get("remote_key"):
-        r.key = app.cfg["remote_key"]
-    app.cfg["remote_key"] = r.key
-    r.load_devices(app.cfg.get("remote_devices") or [])
+    key = app.cfg.get("remote_key")
+    if valid_remote_key(key):
+        r.key = key
+    app.cfg["remote_key"] = r.key                   # kaputter/zu kurzer Schluessel -> neu erzeugt
+    devs = app.cfg.get("remote_devices")
+    if not isinstance(devs, list):
+        devs = []
+        app.cfg["remote_devices"] = []
+    try:
+        r.load_devices(devs)
+    except Exception:
+        _log.debug("Geraeteliste kaputt – ignoriert", exc_info=True)
     app.remote = r
+    app._remote_cache = state                       # erst nach Erfolg setzen
     return r
+
+
+REMOTE_KEY_MIN = 8
+
+
+def valid_remote_key(key):
+    """Nur ein Text mit Mindestlaenge ist ein gueltiger Schluessel aus der Config."""
+    return isinstance(key, str) and len(key.strip()) >= REMOTE_KEY_MIN and key == key.strip()
 
 
 def remote_cfg_devices(app):
     r = getattr(app, "remote", None)
-    return r.export_devices() if r is not None else (app.cfg.get("remote_devices") or [])
+    if r is not None:
+        return r.export_devices()
+    devs = app.cfg.get("remote_devices")
+    return devs if isinstance(devs, list) else []
 
 
 def _song_name(p):
@@ -972,10 +1025,14 @@ def clean_wish_cfg(d):
     d = d if isinstance(d, dict) else {}
     out = dict(WISH_DEFAULTS)
     out["skip"] = "all" if d.get("skip") == "all" else "owner"
+    oid, oname = d.get("owner_id"), d.get("owner_name")
+    if isinstance(oid, int) and not isinstance(oid, bool) and oid > 0 and isinstance(oname, str) and oname:
+        out["owner_id"], out["owner_name"] = oid, norm_discord_name(oname)[:60]   # gemerkte Besitzer-ID
     out["role"] = str(d.get("role") or "").strip().lstrip("@")[:60]
     try:
-        out["max"] = max(1, min(20, int(d.get("max", 3))))
-    except (TypeError, ValueError):
+        m = float(d.get("max", 3))
+        out["max"] = max(1, min(20, int(m))) if math.isfinite(m) else 3
+    except (TypeError, ValueError, OverflowError):
         out["max"] = 3
     for k in ("msg_wish", "msg_np"):
         t = str(d.get(k) or "").strip()
@@ -1013,12 +1070,29 @@ def parse_bot_command(text):
 
 
 def skip_votes_needed(listeners):
-    """Stimmen fuer !skip: 2 oder die Haelfte der Leute im Sprachkanal (das Groessere),
-    aber nie mehr, als Leute da sind."""
-    n = int(listeners or 0)
-    if n <= 0:
-        return 2
-    return max(1, min(n, max(2, (n + 1) // 2)))
+    """Stimmen fuer !skip (Nicht-Besitzer): 2 oder die Haelfte der Leute im Sprachkanal (das Groessere).
+    Nie weniger als 2 – sonst koennte jemand allein im Kanal mit einer Stimme skippen."""
+    try:
+        n = int(listeners or 0)
+    except (TypeError, ValueError, OverflowError):
+        n = 0
+    return max(2, (n + 1) // 2)
+
+
+def norm_discord_name(name):
+    """Discord-Benutzername vergleichbar machen: ohne Leerzeichen/@, klein."""
+    return str(name or "").strip().lstrip("@").strip().lower()
+
+
+def owner_match(user, me, owner_id=None):
+    """Ist dieser Discord-Nutzer der Besitzer?  Nur der eindeutige Benutzername (user.name) zaehlt –
+    NIE der Anzeigename/Nickname, den jeder frei setzen kann. Ist die User-ID schon bekannt, nur noch per ID."""
+    if user is None:
+        return False
+    if owner_id:
+        return getattr(user, "id", None) == owner_id
+    me = norm_discord_name(me)
+    return bool(me) and norm_discord_name(getattr(user, "name", "")) == me
 
 
 def wish_block_reason(cfg, roles, is_owner, in_queue):
@@ -1156,6 +1230,30 @@ class WishBot:
         self.client = self.loop = self.thread = None
         self.status = "aus"
         self.owner = ""          # dein Discord-Name, nur gesetzt wenn der Join-Sound an ist
+        self.owner_ident = None  # (benutzername, user_id) – nach dem ersten Treffer nur noch per ID
+        self.on_owner_id = None  # Callback(name, id): ID in der Config merken (laeuft im Bot-Thread)
+
+    def owner_id(self):
+        """Gemerkte ID – nur gueltig, solange der eingetragene Name derselbe ist."""
+        oi = self.owner_ident
+        return oi[1] if oi and oi[0] == norm_discord_name(self.me) else None
+
+    def is_owner(self, user):
+        """Besitzer pruefen; beim ersten Treffer per Benutzername die User-ID merken."""
+        oid = self.owner_id()
+        if oid:
+            return owner_match(user, self.me, oid)
+        if not owner_match(user, self.me):
+            return False
+        uid = getattr(user, "id", None)
+        if isinstance(uid, int) and uid > 0:
+            self.owner_ident = (norm_discord_name(self.me), uid)
+            if self.on_owner_id:
+                try:
+                    self.on_owner_id(norm_discord_name(self.me), uid)
+                except Exception:
+                    _log.debug("ignoriert", exc_info=True)
+        return True
 
     @property
     def me(self):
@@ -1177,13 +1275,14 @@ class WishBot:
         self.thread.start()
 
     @staticmethod
-    def _listeners(guild, me, author):
-        """Menschen im Sprachkanal des Besitzers (sonst im Kanal des Schreibenden)."""
+    def _listeners(guild, me, author, owner_id=None):
+        """Menschen im Sprachkanal des Besitzers (per Benutzername/ID, nie per Nickname),
+        sonst im Kanal des Schreibenden. skip_votes_needed verlangt trotzdem immer mind. 2 Stimmen."""
         ch = None
         try:
-            if guild is not None and me:
+            if guild is not None and (me or owner_id):
                 for vc in guild.voice_channels:
-                    if any(me in (m.name.lower(), m.display_name.lower()) for m in vc.members):
+                    if any(owner_match(m, me, owner_id) for m in vc.members):
                         ch = vc
                         break
             if ch is None and getattr(author, "voice", None) is not None:
@@ -1224,11 +1323,10 @@ class WishBot:
             if msg.author.bot or not msg.content.startswith("!"):
                 return
             a = msg.author
-            me = (bot.me or "").lower()
             ctx = dict(uid=a.id, who=a.display_name, channel=msg.channel.id,
                        roles=[r.name for r in getattr(a, "roles", []) or []],
-                       owner=bool(me) and me in (a.name.lower(), a.display_name.lower()),
-                       listeners=bot._listeners(msg.guild, me, a))
+                       owner=bot.is_owner(a),
+                       listeners=bot._listeners(msg.guild, bot.me, a, bot.owner_id()))
             try:
                 reply = bot.brain.handle(msg.content, ctx)
             except Exception:
@@ -1242,10 +1340,11 @@ class WishBot:
             ch = after.channel
             if member.bot or ch is None or (before.channel is not None and before.channel.id == ch.id):
                 return
-            own = (bot.owner or "").strip().lower()
-            if not own or own in (member.name.lower(), member.display_name.lower()):
+            own = norm_discord_name(bot.owner)
+            oid = bot.owner_id() if own == norm_discord_name(bot.me) else None
+            if not own or owner_match(member, own, oid):
                 return
-            if any(own in (m.name.lower(), m.display_name.lower()) for m in ch.members):
+            if any(owner_match(m, own, oid) for m in ch.members):
                 bot.on_join(member.display_name)
 
         try:
@@ -1293,10 +1392,33 @@ def make_wishbot(app):
                               lambda who: app.hotq.put(("join", who)),
                               lambda: app._now_title(),
                               on_skip=lambda who: app.hotq.put(("next", None)))
+        app.wishbot.on_owner_id = lambda name, uid: app.hotq.put(("wish_owner", (name, uid)))
     b = app.wishbot
     b.brain.settings = clean_wish_cfg(app.cfg.get("wish_cfg"))
     b.me = app.join_owner.get()
+    oid, oname = b.brain.settings.get("owner_id"), b.brain.settings.get("owner_name")
+    if oid and oname == norm_discord_name(b.me):
+        b.owner_ident = (oname, oid)
     return b
+
+
+def wish_owner_learned(app, arg):
+    """Bot hat den Besitzer erstmals per Benutzername erkannt -> User-ID in wish_cfg merken (Tk-Thread)."""
+    try:
+        name, uid = arg
+    except (TypeError, ValueError):
+        return
+    wc = app.cfg.get("wish_cfg")
+    wc = dict(wc) if isinstance(wc, dict) else {}
+    wc.update(owner_id=uid, owner_name=name)
+    app.cfg["wish_cfg"] = clean_wish_cfg(wc)
+    b = getattr(app, "wishbot", None)
+    if b is not None:
+        b.brain.settings = app.cfg["wish_cfg"]
+    try:
+        app._save()
+    except Exception:
+        _log.debug("ignoriert", exc_info=True)
 
 
 def wish_received(app, arg):
@@ -1370,7 +1492,10 @@ def wish_settings_ui(app, box):
              msg_wish=tk.StringVar(master=box, value=cfg["msg_wish"]), msg_np=tk.StringVar(master=box, value=cfg["msg_np"]))
 
     def apply(*_a):
-        app.cfg["wish_cfg"] = clean_wish_cfg({k: x.get() for k, x in v.items()})
+        old = app.cfg.get("wish_cfg")
+        new = dict(old) if isinstance(old, dict) else {}         # gemerkte Besitzer-ID behalten
+        new.update({k: x.get() for k, x in v.items()})
+        app.cfg["wish_cfg"] = clean_wish_cfg(new)
         b = getattr(app, "wishbot", None)
         if b is not None:
             b.brain.settings = app.cfg["wish_cfg"]

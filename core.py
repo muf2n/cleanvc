@@ -21,6 +21,7 @@ import urllib.request
 import queue
 import random
 import threading
+import unicodedata
 
 import numpy as np
 
@@ -101,6 +102,10 @@ BAD_WORDS = [
     r"fick", r"schei(ß|ss)", r"hurens", r"hure\b", r"nutte", r"fotze", r"wichs", r"schlampe", r"arschloch",
     r"missgeburt", r"spast", r"schwuchtel", r"behindert", r"kokain", r"titten", r"muschi", r"pimmel", r"schwanz",
     r"bumsen", r"koks\b", r"kiffen", r"opfer\b",
+    # haeufige Formen, bei denen das Schimpfwort nicht am Wortanfang steht
+    r"bullshit", r"dumbass", r"jackass", r"(?:ge|ver|abge)f(?:i|u)ck", r"wanker", r"twat\b",
+    # Tuerkisch (oft auch im deutschen Voice-Chat): nur die haeufigsten
+    r"amk\b", r"orospu", r"siktir", r"siker(?:im|sin)\b", r"yarr?ak", r"piç\b",
 ]
 YT_DIR = os.path.join(os.path.expanduser("~"), "Music", "CleanVC Downloads")
 _NOWIN = 0x08000000  # CREATE_NO_WINDOW
@@ -319,47 +324,227 @@ _DIGITS = re.compile(r"\d")
 _RBX_INFO_RE = re.compile(r"wohne|live|nummer|number|adresse|address|mail|insta|snap|heiße|name is|ich bin aus|i'?m from", re.I)
 
 
+# ── Smart Censor: eigene Woerter, Ausnahmen, Empfindlichkeit ──
+CUSTOM_WORDS = []      # Woerter/Saetze, die ZUSAETZLICH gepiept werden (vom Nutzer)
+ALLOW_WORDS = []       # Woerter/Saetze, die NIE gepiept werden (Ausnahmen gewinnen immer)
+SENS_LEVELS = ("locker", "normal", "streng")
+SENS = "normal"
+# Live-Zensur: so sicher muss sich die Spracherkennung mindestens sein, damit gepiept wird
+SENS_MIN_PROB = {"locker": 0.6, "normal": 0.0, "streng": 0.0}
+# Nur bei „streng“: aehnlich klingende / absichtlich verfremdete Schreibweisen
+STRICT_WORDS = [
+    r"fuk", r"fuc\b", r"fucc", r"phuc?k", r"fck", r"fcuk", r"fuq", r"fvck", r"fk\b", r"fking", r"effing",
+    r"wtf\b", r"stfu\b", r"dafuq", r"mofo", r"mf\b", r"sht\b", r"shyt", r"shite?", r"biatch", r"beyotch", r"biotch",
+    r"btch", r"azz\b", r"a55", r"dik\b", r"puss\b",
+    r"fik(?:k|en|t)", r"figg", r"wix", r"wixx", r"huan\b", r"hurn\b", r"schei(?:s|ß)?\b", r"scheis\b", r"arsch\b",
+    r"arschgesicht", r"kack", r"spasti", r"mistgeburt", r"hdf\b", r"fresse\b", r"f[-_.]?wort",
+]
+_STRICT_RE = re.compile(r"\b(?:" + "|".join(STRICT_WORDS) + r")", re.I)
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i", "€": "e"})
+_CUSTOM_RE = None
+_CUSTOM_PHRASE_RE = None
+_ALLOW = frozenset()
+_ALLOW_PHRASE_RE = None
+
+
+def fold_word(w):
+    """Kleinschreibung, Akzente weg (é→e, ç→c, ı→i), lang gezogene Buchstaben kuerzen (fuuuck→fuck)."""
+    w = unicodedata.normalize("NFKD", (w or "").lower().replace("ı", "i"))
+    w = "".join(c for c in w if not unicodedata.combining(c))
+    return re.sub(r"(\w)\1{2,}", r"\1", w)
+
+
+def word_key(w):
+    """Vergleichs-Schluessel fuer Ausnahmen: gefaltet, ohne Satzzeichen, Leerzeichen vereinheitlicht."""
+    w = re.sub(r"\((?:songtext|geschätzt)\)", "", (w or "").lower())
+    return " ".join(re.sub(r"[^\w@'\-]", "", p).strip("'-") for p in fold_word(w).split()).strip()
+
+
+def clean_word_list(items, maxn=300, maxlen=60):
+    """Liste aus Text (eine Zeile/Komma = ein Eintrag) oder Liste -> saubere, eindeutige Eintraege."""
+    if isinstance(items, str):
+        items = re.split(r"[\n,;]+", items)
+    if not isinstance(items, (list, tuple, set, frozenset)):
+        return []
+    out, seen = [], set()
+    for x in items:
+        if not isinstance(x, str):
+            continue
+        x = " ".join(x.split())[:maxlen]
+        k = word_key(x)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        out.append(x)
+        if len(out) >= maxn:
+            break
+    return out
+
+
+def _phrase_re(keys):
+    if not keys:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(r"\s+".join(re.escape(p) for p in k.split())
+                                             for k in sorted(keys, key=len, reverse=True)) + r")(?!\w)", re.I)
+
+
+def set_word_lists(custom=(), allow=()):
+    """Eigene Woerter und Ausnahmen setzen (baut die Erkennung neu). Gibt die bereinigten Listen zurueck."""
+    global CUSTOM_WORDS, ALLOW_WORDS, _CUSTOM_RE, _CUSTOM_PHRASE_RE, _ALLOW, _ALLOW_PHRASE_RE
+    custom, allow = clean_word_list(custom), clean_word_list(allow)
+    ck = [word_key(c) for c in custom]
+    singles = [k for k in ck if " " not in k]
+    _CUSTOM_RE = (re.compile(r"(?<!\w)(?:" + "|".join(re.escape(k) for k in sorted(singles, key=len, reverse=True))
+                             + r")(?:s|es|e|en|er|n|ing|z)?(?!\w)", re.I) if singles else None)
+    _CUSTOM_PHRASE_RE = _phrase_re([k for k in ck if " " in k])
+    ak = [word_key(a) for a in allow]
+    _ALLOW = frozenset(k for k in ak if " " not in k)
+    _ALLOW_PHRASE_RE = _phrase_re([k for k in ak if " " in k])
+    CUSTOM_WORDS, ALLOW_WORDS = custom, allow
+    return custom, allow
+
+
+def set_sensitivity(level):
+    global SENS
+    SENS = level if level in SENS_LEVELS else "normal"
+    return SENS
+
+
+def min_prob(level=None):
+    return SENS_MIN_PROB.get(level or SENS, 0.0)
+
+
+def is_allowed(w):
+    """True, wenn das Wort auf der Ausnahmeliste steht (wird dann nie gepiept)."""
+    k = word_key(w)
+    return bool(k) and (k in _ALLOW or bool(_ALLOW_PHRASE_RE and _ALLOW_PHRASE_RE.fullmatch(k)))
+
+
+def add_allow_word(word, allow=None):
+    """Fehlalarm: Wort zur Ausnahmeliste hinzufuegen. Rueckgabe: (neue Liste, Eintrag oder "")."""
+    allow = list(ALLOW_WORDS if allow is None else allow)
+    k = word_key(word)
+    if not k:
+        return allow, ""
+    if k not in {word_key(a) for a in allow}:
+        allow.append(k)
+    return allow, k
+
+
+def _variants(w):
+    f = fold_word(w)
+    out = [w] if f == w.lower() else [w, f]
+    if SENS == "streng":
+        g = re.sub(r"[^\w]", "", f.translate(_LEET))
+        if g and g not in out:
+            out.append(g)
+        d = re.sub(r"(\w)\1+", r"\1", g)
+        if d and d not in out:
+            out.append(d)
+    return out
+
+
 def is_bad_word(w):
     w = (w or "").strip()
-    return bool(BAD_RE.search(w) or (ROBLOX_RULES and _RBX_RE.search(w)))
+    if not w or is_allowed(w):
+        return False
+    for v in _variants(w):
+        if BAD_RE.search(v) or (ROBLOX_RULES and _RBX_RE.search(v)):
+            return True
+        if _CUSTOM_RE is not None and _CUSTOM_RE.search(word_key(v)):
+            return True
+        if SENS == "streng" and _STRICT_RE.search(v):
+            return True
+    return False
+
+
+def _phrase_hits(words, regexes):
+    """Saetze ueber mehrere Woerter: Treffer -> [(erstes, letztes Wort, Treffertext)]"""
+    regexes = [r for r in regexes if r is not None]
+    if not regexes:
+        return []
+    res = []
+    for fold in (False, True):
+        pos, text = [], ""
+        for w in words:
+            clean = re.sub(r"[^\w@'\-]", "", fold_word(w) if fold else w.lower())
+            if text:
+                text += " "
+            pos.append((len(text), len(text) + len(clean)))
+            text += clean
+        for rx in regexes:
+            for m in rx.finditer(text):
+                idx = [i for i, (a, b) in enumerate(pos) if a < m.end() and b > m.start()]
+                if idx:
+                    res.append((idx[0], idx[-1], m.group(0)))
+    return res
 
 
 def bad_word_indices(words):
-    """Welche Woerter (Index) ueberpiept werden muessen. Beachtet Schimpfwoerter und – wenn an –
-    die Roblox-Regeln (Saetze wie „kill yourself“, Telefonnummern, Adressen, andere Plattformen)."""
+    """Welche Woerter (Index) ueberpiept werden muessen. Beachtet Schimpfwoerter, eigene Woerter, Ausnahmen und –
+    wenn an – die Roblox-Regeln (Saetze wie „kill yourself“, Telefonnummern, Adressen, andere Plattformen)."""
     words = [(w or "").strip() for w in words]
     out = {i for i, w in enumerate(words) if is_bad_word(w)}
-    if not ROBLOX_RULES or not words:
+    if not words:
         return out
-    # Saetze: Woerter mit Leerzeichen verbinden und Treffer auf die Woerter zurueckrechnen
-    pos, text = [], ""
-    for i, w in enumerate(words):
-        clean = re.sub(r"[^\w@'\-]", "", w.lower())
-        if text:
-            text += " "
-        pos.append((len(text), len(text) + len(clean)))
-        text += clean
-    for m in _RBX_PHRASE_RE.finditer(text):
-        last = -1
-        for i, (a, b) in enumerate(pos):
-            if a < m.end() and b > m.start():
-                out.add(i)
-                last = i
-        # bei persoenlichen Infos auch das, was danach kommt (Ort, Nummer, Name …)
-        if last >= 0 and _RBX_INFO_RE.search(m.group(0)):
-            out.update(range(last + 1, min(len(words), last + 4)))
-    # Telefonnummern & Co.: Ziffernfolgen ab 5 Ziffern (auch auf mehrere Woerter verteilt)
-    run, cnt = [], 0
-    for i, w in enumerate(words + [""]):
-        d = len(_DIGITS.findall(w))
-        if d and d >= len(re.sub(r"\W", "", w)) * 0.6:
-            run.append(i)
-            cnt += d
-        else:
-            if cnt >= 5:
-                out.update(run)
-            run, cnt = [], 0
+    for a, b, _ in _phrase_hits(words, [_CUSTOM_PHRASE_RE]):
+        out.update(range(a, b + 1))
+    if ROBLOX_RULES:
+        for a, last, txt in _phrase_hits(words, [_RBX_PHRASE_RE]):
+            out.update(range(a, last + 1))
+            # bei persoenlichen Infos auch das, was danach kommt (Ort, Nummer, Name …)
+            if _RBX_INFO_RE.search(txt):
+                out.update(range(last + 1, min(len(words), last + 4)))
+        # Telefonnummern & Co.: Ziffernfolgen ab 5 Ziffern (auch auf mehrere Woerter verteilt)
+        run, cnt = [], 0
+        for i, w in enumerate(words + [""]):
+            d = len(_DIGITS.findall(w))
+            if d and d >= len(re.sub(r"\W", "", w)) * 0.6:
+                run.append(i)
+                cnt += d
+            else:
+                if cnt >= 5:
+                    out.update(run)
+                run, cnt = [], 0
+    # Ausnahmen gewinnen immer
+    out = {i for i in out if not is_allowed(words[i])}
+    for a, b, _ in _phrase_hits(words, [_ALLOW_PHRASE_RE]):
+        out.difference_update(range(a, b + 1))
     return out
+
+
+def text_bad_spans(text):
+    """Verbotene Stellen in einem Text (z. B. Songtext-Zeile): [(start, ende, wort)] – mit eigenen Woertern,
+    Ausnahmen, Empfindlichkeit und Roblox-Regeln."""
+    toks = [(m.start(), m.end(), m.group(0)) for m in re.finditer(r"\S+", text or "")]
+    hit = bad_word_indices([t[2] for t in toks])
+    return [toks[i] for i in sorted(hit)]
+
+
+def _rx_words(rx, text):
+    """Treffer einer Liste im Text (klein), ohne Woerter von der Ausnahmeliste."""
+    out = set()
+    if rx is None or not text:
+        return out
+    for m in rx.finditer(text):
+        full = re.match(r"[\w'\-]*", text[m.start():]).group(0) or m.group(0)
+        if not is_allowed(full) and not is_allowed(m.group(0)):
+            out.add(m.group(0).lower())
+    return out
+
+
+def lyric_bad_words(text, roblox=None):
+    """(Schimpfwoerter inkl. eigener Woerter, Roblox-Woerter) in einem Songtext – Ausnahmen beachtet."""
+    roblox = ROBLOX_RULES if roblox is None else roblox
+    text = text or ""
+    f = fold_word(text)
+    swear = _rx_words(BAD_RE, text) | _rx_words(_CUSTOM_RE, f) | _rx_words(_CUSTOM_PHRASE_RE, f)
+    if SENS == "streng":
+        swear |= _rx_words(_STRICT_RE, f)
+    rbx = set()
+    if roblox:
+        rbx = (_rx_words(_RBX_RE, text) | _rx_words(_RBX_PHRASE_RE, text.lower())) - swear
+    return swear, rbx
 
 
 def censor(w):
@@ -424,11 +609,11 @@ def check_song(path):
             break
     if lyrics is None:
         return dict(flag=None, why="Songtext nicht gefunden – bitte selbst prüfen")
-    swear = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics)})
+    sw, rb = lyric_bad_words(lyrics, roblox=True)
+    swear = sorted(sw)
     if re.search(r"\b(clean|radio edit|radio version|jugendfrei)\b", base + " " + title_raw, re.I):
         swear = []     # Clean-Version: Schimpfwoerter sind im Song schon raus (Songtext ist der vom Original)
-    rbx = sorted({m.group(0).lower() for m in _RBX_RE.finditer(lyrics)} - set(swear))
-    rbx += sorted({m.group(0).lower() for m in _RBX_PHRASE_RE.finditer(lyrics.lower())})
+    rbx = sorted(rb)
     hits = swear + (rbx if ROBLOX_RULES else [])
     info = dict(swear=bool(swear), rbx=[censor(h) for h in rbx[:8]])
     if hits:
@@ -547,8 +732,10 @@ class LiveCensor(_ReportMixin):
     HOT = ("fuck", "fucking", "shit", "bitch", "nigga", "motherfucker", "dick", "pussy", "ass",
            "Scheiße", "Fotze", "Hurensohn", "Wichser", "Schlampe", "Fick")
 
-    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2), vad=False, name=""):
+    def __init__(self, seconds=40, model="small", win=6.0, step=1.5, gate=0.003, pad=(0.15, 0.2), vad=False, name="",
+                 min_prob=0.0):
         self.model_name, self.win_s, self.step_s, self.gate, self.vad = model, win, step, gate, vad
+        self.min_prob = min_prob     # Empfindlichkeit: nur Woerter piepen, bei denen die Erkennung so sicher ist (0–1)
         self.name = name             # z. B. "Mikro" – fuer den Zensur-Verlauf
         self.on_hit = None           # Funktion(name, wort, sicher): wird bei jedem gepiepten Wort gerufen
         self._reported = []
@@ -640,6 +827,24 @@ class LiveCensor(_ReportMixin):
                 out[i0:i1] = (self.vol * np.sin(2 * np.pi * self.freq * t)).astype(np.float32)[:, None]
         return out
 
+    def hot_words(self):
+        """Woerter, auf die die Spracherkennung besonders achten soll (inkl. eigener Woerter)."""
+        return " ".join(list(self.HOT) + [w for w in CUSTOM_WORDS if " " not in w][:20])
+
+    def pick_hits(self, words, start_abs=0):
+        """Erkannte Woerter -> [(start, ende, wort, sicherheit)], die gepiept werden muessen.
+        Bei „locker“ (min_prob) werden unsichere Erkennungen ausgelassen."""
+        new = []
+        hit = bad_word_indices([w.word for w in words])
+        for k, w in enumerate(words):
+            prob = getattr(w, "probability", 1.0)
+            prob = 1.0 if prob is None else float(prob)
+            if k in hit and prob >= self.min_prob:
+                a = start_abs + int((w.start - self.pad_pre) * SR)
+                b = start_abs + int((w.end + self.pad_post) * SR)
+                new.append((a, b, w.word, prob))
+        return new
+
     # --- Steuerung ---
     def set_enabled(self, on, progress=lambda m: None):
         with self.lock:
@@ -690,7 +895,7 @@ class LiveCensor(_ReportMixin):
                 kw = dict(word_timestamps=True, beam_size=1, best_of=1, temperature=0.0,
                           condition_on_previous_text=False, compression_ratio_threshold=None,
                           log_prob_threshold=None, no_speech_threshold=None, max_new_tokens=60,
-                          hotwords=" ".join(self.HOT), vad_filter=self.vad,
+                          hotwords=self.hot_words(), vad_filter=self.vad,
                           vad_parameters=dict(min_silence_duration_ms=150, speech_pad_ms=150))
                 try:
                     segs, _ = model.transcribe(m16, **kw)
@@ -706,13 +911,7 @@ class LiveCensor(_ReportMixin):
             took = _t.time() - t0
             self.took = took if not self.took else self.took * 0.7 + took * 0.3
             self.slow = self.took > max(0.3, self.delay - self.step_s - 0.8)
-            new = []
-            hit = bad_word_indices([w.word for w in words])
-            for k, w in enumerate(words):
-                if k in hit:
-                    a = start_abs + int((w.start - self.pad_pre) * SR)
-                    b = start_abs + int((w.end + self.pad_post) * SR)
-                    new.append((a, b, w.word, getattr(w, "probability", 1.0)))
+            new = self.pick_hits(words, start_abs)
             if new:
                 with self.lock:
                     for a, b, word, prob in new:
@@ -2516,8 +2715,7 @@ def find_bad_words(path, progress, lyrics_hint=""):
         # z. B. Musikvideo (laenger als der Song): Songtext ohne Laengen-Vergleich holen
         name = re.sub(r"\s+\d+$", "", _clean_title(os.path.splitext(os.path.basename(path))[0]))
         lyrics_hint = _fetch_lyrics(name, 0) or _fetch_lyrics(re.sub(r"\(.*?\)", "", name).strip(), 0) or ""
-    hot = sorted({m.group(0).lower() for m in BAD_RE.finditer(lyrics_hint or "")} |
-                 ({m.group(0).lower() for m in _RBX_RE.finditer(lyrics_hint or "")} if ROBLOX_RULES else set()))
+    hot = sorted(w for w in set().union(*lyric_bad_words(lyrics_hint or "")) if " " not in w)
     hits = []
     tw = list(transcribe_words(path, progress, hot))
     hit = bad_word_indices([w["w"] for w in tw])
@@ -2536,15 +2734,12 @@ def find_bad_words(path, progress, lyrics_hint=""):
     for k, (t0, line) in enumerate(synced):
         t1 = synced[k + 1][0] if k + 1 < len(synced) else t0 + 4.0
         t1 = min(t1, t0 + 8.0)
-        ms = list(BAD_RE.finditer(line))
-        if ROBLOX_RULES:
-            ms += list(_RBX_RE.finditer(line)) + list(_RBX_PHRASE_RE.finditer(line))
-        for m in ms:
-            est = t0 + (m.start() / max(1, len(line))) * (t1 - t0)
+        for p0, _p1, word in text_bad_spans(line):
+            est = t0 + (p0 / max(1, len(line))) * (t1 - t0)
             if any(a - 1.2 <= est <= b + 1.2 for a, b, _ in hits):
                 continue
             # Schaetzung ist ungenau -> etwas groesseres Fenster
-            hits.append((max(0.0, est - 0.7), est + 0.9, m.group(0) + " (Songtext)"))
+            hits.append((max(0.0, est - 0.7), est + 0.9, re.sub(r"^\W+|\W+$", "", word) + " (Songtext)"))
     hits.sort()
     merged = []
     for a, b, w in hits:

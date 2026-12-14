@@ -30,6 +30,10 @@ import core
 import cvlog
 _log = cvlog.setup(core.VERSION)
 import diagnose
+try:
+    import assistant          # 🧭 Hilfe (regelbasiert)
+except Exception:             # z. B. Datei fehlt nach einem unvollstaendigen Update
+    assistant = None
 from core import (SR, APP, CONFIG, AUDIO_EXT, SOUND_DIR, LYR_CACHE, VOICEMOD_CACHE, sd, sf, re, shutil, BAD_RE,
                   get_lyrics, cached_words, transcribe_words, locate_words,
                   Player, VoiceFX, Engine, AppCapture, list_audio_apps, check_song, yt_to_mp3, find_cover,
@@ -923,6 +927,7 @@ class App(tk.Tk):
         self.hear_beep = V.BooleanVar(value=True)
         self.stable = V.BooleanVar(value=True)
         self.auto_censor = V.BooleanVar(value=True)
+        self.cen_sens = V.StringVar(value="normal")        # Empfindlichkeit: locker | normal | streng
         self.mic_hpf, self.mic_auto = V.BooleanVar(value=True), V.BooleanVar(value=False)
         self.mic_bass, self.mic_treble, self.mic_gate = V.DoubleVar(value=0), V.DoubleVar(value=0), V.DoubleVar(value=0)
         self.mic_ns, self.mic_ns_amt = V.BooleanVar(value=True), V.DoubleVar(value=60)
@@ -1048,6 +1053,10 @@ class App(tk.Tk):
         self.yt_clean.set(c.get("yt_clean", True))
         core.YT_CLEAN = self.yt_clean.get()
         core.ROBLOX_RULES = self.rbx_rules.get()
+        # 🧠 Smart Censor: eigene Woerter, Ausnahmen, Empfindlichkeit (robust gegen kaputte Werte)
+        core.set_word_lists(c.get("custom_words"), c.get("allow_words"))
+        self.cen_sens.set(c.get("cen_sens") if c.get("cen_sens") in core.SENS_LEVELS else "normal")
+        self._apply_sens()
         self.after(2500, self._sync_censored_playlists)
         if not c.get("lyr_fix1"):
             # einmalig: Songs ohne gefundenen Songtext mit der verbesserten Suche nochmal pruefen
@@ -1084,7 +1093,8 @@ class App(tk.Tk):
                    eq=dict(bass=self.eq_bass.get(), mid=self.eq_mid.get(), treble=self.eq_treble.get()), fx=self.fx_var.get(), playlist=self.playlist, sounds=self.sounds,
                    trims=self.trims, profiles=prof, target=self.target.get(), sb_mode=self.sb_mode.get(),
                    cen_mode=self.cen_mode.get(), cen_freq=self.cen_freq.get(), cen_vol=self.cen_vol.get(),
-                   cen_sound=self.cen_sound.get(), theme=self.theme_name.get(), accent=self.accent,
+                   cen_sound=self.cen_sound.get(), cen_sens=self.cen_sens.get(),
+                   custom_words=list(core.CUSTOM_WORDS), allow_words=list(core.ALLOW_WORDS), theme=self.theme_name.get(), accent=self.accent,
                    shuffle=self.shuffle.get(), loop=self.loop.get(), hear_beep=self.hear_beep.get(), stable=self.stable.get(),
                    auto_censor=self.auto_censor.get(), playlists=self.playlists, view=self.view,
                    mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
@@ -4655,6 +4665,7 @@ class App(tk.Tk):
                           (E.mic_lc, ("tiny", 2.5, 0.3))):     # Mikro immer schnellste Erkennung (sonst zu spaet)
             ring.model_name, ring.win_s, ring.step_s = prm
         for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
+            ring.min_prob = core.min_prob(self.cen_sens.get())
             ring.sound = snd
             ring.mode = "silence" if mode == "silence" else ("sound" if snd is not None else "beep")
             if ring is self.engine.mic_lc and self.lc_mic_mode.get() == "silence":
@@ -4957,7 +4968,8 @@ class App(tk.Tk):
         T = self.T
         if not hasattr(self, "set_tab"):
             self.set_tab = tk.StringVar(value="conn")
-        self.header(page, "Einstellungen", f"CleanVC {VERSION} · alles an einem Ort", "⚙")
+        hr = self.header(page, "Einstellungen", f"CleanVC {VERSION} · alles an einem Ort", "⚙")
+        self.btn(hr, "🧭 Hilfe", lambda: open_tab("diag"), small=True).pack()
         tabs = tk.Frame(page, bg=T["bg"])
         tabs.pack(fill="x", pady=(0, 4))
         holder = tk.Frame(page, bg=T["bg"])
@@ -5145,7 +5157,9 @@ class App(tk.Tk):
             return []
 
     def _add_cen_log(self, src, word, sure=True):
-        self.cen_log.append(dict(t=time.strftime("%d.%m. %H:%M"), src=src, w=core.censor(word), sure=bool(sure)))
+        # "raw" (das echte Wort) bleibt nur im Speicher – fuer den Fehlalarm-Knopf; in der Datei steht es maskiert
+        self.cen_log.append(dict(t=time.strftime("%d.%m. %H:%M"), src=src, w=core.censor(word), sure=bool(sure),
+                                 raw=str(word or "")))
         del self.cen_log[:-300]
         if getattr(self, "_cl_job", None):
             self.after_cancel(self._cl_job)
@@ -5156,9 +5170,31 @@ class App(tk.Tk):
         self._cl_job = None
         try:
             with open(self.CEN_LOG, "w", encoding="utf-8") as f:
-                json.dump(self.cen_log, f, ensure_ascii=False)
+                json.dump(self._cen_log_for_file(), f, ensure_ascii=False)
         except Exception:
             _log.warning("Zensur-Verlauf nicht gespeichert", exc_info=True)
+
+    def _cen_log_for_file(self):
+        """Verlauf fuer die Datei: ohne die echten (unmaskierten) Woerter."""
+        return [{k: v for k, v in e.items() if k != "raw"} for e in self.cen_log if isinstance(e, dict)]
+
+    def cen_false_alarm(self, entry):
+        """„Fehlalarm“: das echte Wort kommt auf die Ausnahmeliste und wird nie wieder gepiept."""
+        raw = entry.get("raw") if isinstance(entry, dict) else None
+        if not raw:
+            return False
+        allow, k = core.add_allow_word(raw)
+        if not k:
+            return False
+        core.set_word_lists(core.CUSTOM_WORDS, allow)
+        for e in self.cen_log:            # alle Eintraege mit demselben Wort markieren
+            if isinstance(e, dict) and e.get("raw") and core.word_key(e["raw"]) == k:
+                e["fa"] = True
+        self._save()
+        self._render_cen_log()
+        self._render_word_lists()
+        self.status_txt.set(f"✓ „{k}“ wird nicht mehr gepiept (Ausnahmeliste)")
+        return True
 
     def clear_cen_log(self):
         self.cen_log = []
@@ -5183,17 +5219,135 @@ class App(tk.Tk):
             self.lbl(row, f"„{e['w']}“", 9, bg=T["panel"], anchor="w").pack(side="left", padx=(0, 10))
             if not e.get("sure", True):
                 self.lbl(row, "unsicher", 8, bg=T["panel"], fg="#f5a524").pack(side="left")
+            if e.get("fa"):
+                self.lbl(row, "✓ Ausnahme", 8, bg=T["panel"], fg="#1ed760").pack(side="right", padx=(0, 6))
+            elif e.get("raw"):
+                self.btn(row, "Fehlalarm", lambda e=e: self.cen_false_alarm(e), small=True).pack(side="right")
+
+    # ── 🧠 Smart Censor: Empfindlichkeit, eigene Woerter, Ausnahmen ──
+    SENS_TEXT = {"locker": "Nur Wörter, bei denen sich die Erkennung sicher ist (weniger Fehlalarme).",
+                 "normal": "Wie bisher.",
+                 "streng": "Piept auch verfremdete Schreibweisen wie „fuk“, „sh1t“, „f*ck“ oder „Wixxer“."}
+
+    def _apply_sens(self):
+        lvl = core.set_sensitivity(self.cen_sens.get())
+        for ring in (self.engine.app_ring, self.engine.dc_ring, self.engine.mic_lc):
+            ring.min_prob = core.min_prob(lvl)
+
+    def _sens_changed(self):
+        self._apply_sens()
+        self._save()
+        self.status_txt.set("🧼 Empfindlichkeit: " + self.cen_sens.get().capitalize() + " – "
+                            + self.SENS_TEXT.get(self.cen_sens.get(), ""))
+
+    def word_list_change(self, kind, add=None, remove=None):
+        """Eigene Woerter (kind="custom") bzw. Ausnahmen ("allow") aendern. Rueckgabe: neue Liste."""
+        cur = list(core.CUSTOM_WORDS if kind == "custom" else core.ALLOW_WORDS)
+        if add:
+            cur += core.clean_word_list(add)
+        if remove:
+            rk = {core.word_key(x) for x in (remove if isinstance(remove, (list, tuple)) else [remove])}
+            cur = [x for x in cur if core.word_key(x) not in rk]
+        if kind == "custom":
+            new, _ = core.set_word_lists(cur, core.ALLOW_WORDS)
+        else:
+            _, new = core.set_word_lists(core.CUSTOM_WORDS, cur)
+        self._save()
+        self._render_word_lists()
+        return new
+
+    def _render_word_lists(self):
+        for kind, words in (("custom", core.CUSTOM_WORDS), ("allow", core.ALLOW_WORDS)):
+            lb = getattr(self, "wl_box_" + kind, None)
+            if lb is None or not lb.winfo_exists():
+                continue
+            lb.delete(0, "end")
+            for w in words:
+                lb.insert("end", w)
+            cnt = getattr(self, "wl_cnt_" + kind, None)
+            if cnt is not None and cnt.winfo_exists():
+                cnt.config(text=f"{len(words)} Einträge" if words else "noch leer")
+
+    def _word_list_editor(self, box, kind, title, desc, hint, last=False):
+        T = self.T
+        r = self.setting_row(box, title, desc, last=last)
+        wrap = tk.Frame(r, bg=T["panel"])
+        wrap.pack()
+        top = tk.Frame(wrap, bg=T["panel"])
+        top.pack(fill="x")
+        var = tk.StringVar()
+        ent = tk.Entry(top, textvariable=var, bg=T["card"], fg=T["fg"], insertbackground=T["fg"], relief="flat",
+                       font=(FONT, 10), width=22, highlightthickness=1, highlightbackground=T["card"],
+                       highlightcolor=T["acc"])
+        ent.pack(side="left", ipady=4, padx=(0, 6))
+        ph = [True]
+
+        def placeholder(on):
+            if on and not var.get():
+                ent.config(fg=T["muted"])
+                var.set(hint)
+                ph[0] = True
+            elif not on and ph[0]:
+                var.set("")
+                ent.config(fg=T["fg"])
+                ph[0] = False
+        placeholder(True)
+        ent.bind("<FocusIn>", lambda e: placeholder(False))
+        ent.bind("<FocusOut>", lambda e: placeholder(True))
+
+        def add(*a):
+            txt = "" if ph[0] else var.get().strip()
+            if txt:
+                self.word_list_change(kind, add=txt)
+                var.set("")
+        ent.bind("<Return>", add)
+        self.btn(top, "＋", add, small=True).pack(side="left")
+        mid = tk.Frame(wrap, bg=T["panel"])
+        mid.pack(fill="x", pady=(6, 0))
+        lbf = tk.Frame(mid, bg=T["card"])
+        lbf.pack(side="left")
+        lb = tk.Listbox(lbf, height=4, width=29, bg=T["card"], fg=T["fg"], selectbackground=T["acc"],
+                        selectforeground=T["acc_fg"], relief="flat", highlightthickness=0, bd=0,
+                        font=(FONT, 9), activestyle="none", selectmode="extended")
+        lb.pack(padx=6, pady=4)
+        side = tk.Frame(mid, bg=T["panel"])
+        side.pack(side="left", anchor="n", padx=(6, 0))
+        self.btn(side, "－", lambda: self.word_list_change(kind, remove=[lb.get(i) for i in lb.curselection()]),
+                 small=True).pack(anchor="w")
+        cnt = self.lbl(side, "", 8, muted=True, bg=T["panel"])
+        cnt.pack(anchor="w", pady=(6, 0))
+        setattr(self, "wl_box_" + kind, lb)
+        setattr(self, "wl_cnt_" + kind, cnt)
+
+    def _smart_censor_ui(self, col):
+        T = self.T
+        box = self.section(col, "🧠 Smart Censor")
+        r = self.setting_row(box, "Empfindlichkeit", "😌 Locker = nur Wörter, bei denen sich die Erkennung sicher ist "
+                             "(weniger Fehlalarme) · 👍 Normal = wie bisher · 🔒 Streng = auch absichtlich falsch "
+                             "geschriebene Schimpfwörter wie „fuk“, „sh1t“ oder „f*ck“.")
+        self.seg(r, self.cen_sens, [("locker", "😌 Locker"), ("normal", "👍 Normal"), ("streng", "🔒 Streng")],
+                 cmd=self._sens_changed).pack()
+        self._word_list_editor(box, "custom", "➕ Eigene Wörter",
+                               "Wird zusätzlich IMMER gepiept – auch Sätze aus mehreren Wörtern "
+                               "(z. B. ein Spitzname, den du nicht hören willst). Mit Enter oder ＋ hinzufügen.",
+                               "Wort oder Satz …")
+        self._word_list_editor(box, "allow", "✅ Ausnahmen",
+                               "Wird NIE gepiept, z. B. „geil“ oder „Discord“. Ausnahmen gewinnen immer. "
+                               "Tipp: Im Verlauf oben auf „Fehlalarm“ klicken.", "z. B. geil", last=True)
+        self._render_word_lists()
 
     def _set_censor(self, col):
         T = self.T
         box = self.section(col, "Zensur-Verlauf")
         self.lbl(box, "Was CleanVC zuletzt gepiept hat – Songs, Mikro, Spotify und Discord. Bleibt nur auf deinem PC. "
-                      "„unsicher“ = die Spracherkennung war sich nicht sicher (vielleicht ein Fehlalarm).", 8,
+                      "„unsicher“ = die Spracherkennung war sich nicht sicher. Wurde ein harmloses Wort gepiept? "
+                      "Auf „Fehlalarm“ klicken – dann wird es nie wieder gepiept.", 8,
                  muted=True, bg=T["panel"], wraplength=640, justify="left").pack(anchor="w", pady=(4, 6))
         self.cen_log_box = tk.Frame(box, bg=T["panel"])
         self.cen_log_box.pack(fill="x")
         self._render_cen_log()
         self.btn(box, "Verlauf leeren", self.clear_cen_log, small=True).pack(anchor="w", pady=(8, 4))
+        self._smart_censor_ui(col)
         box = self.section(col, "Allgemein")
         r = self.setting_row(box, "Automatisch zensieren", "Songs mit Schimpfwörtern werden sofort zensiert "
                              "(eine saubere Kopie erscheint unter dem Original).")
@@ -5336,8 +5490,159 @@ class App(tk.Tk):
     # --- Tab: Diagnose ---
     DIAG_COL = {"ok": "#1ed760", "warn": "#f5a524", "err": "#e5484d", "info": "#4f8cff"}
 
+    # ── 🧭 Hilfe (regelbasiert, siehe assistant.py) ──
+    def _assist_state(self):
+        """Aktuelle Werte der App fuer die Hilfe."""
+        g = lambda name, d=None: (getattr(self, name).get() if hasattr(self, name) else d)
+        res = getattr(self, "diag_result", None) or []
+        return dict(running=bool(getattr(self.engine, "running", False)), mic_on=g("mic_on", True),
+                    mic_vol=g("vol_mic", 100), music_vol=g("vol_music", 100), mon=g("mon_var", ""),
+                    mon_vol=g("vol_mon", 60), mon_voice=g("mon_voice", False), out=g("out_var", ""),
+                    target=g("target", "roblox"), rbx_guard=g("rbx_guard", True), rbx_rules=g("rbx_rules", True),
+                    auto_censor=g("auto_censor", True), lc_app=g("lc_app", False), lc_dc=g("lc_dc", False),
+                    lc_mic=g("lc_mic", False), lc_speed=g("lc_speed", "fast"), cen_sens=g("cen_sens", "normal"),
+                    cen_mode=g("cen_mode", "beep"), cen_vol=g("cen_vol", 50), hear_beep=g("hear_beep", True),
+                    mic_ns=g("mic_ns", True), stable=g("stable", True), boost=g("boost", 0), duck=g("duck", True),
+                    diag=[(c[0], c[1], c[2]) for c in res])
+
+    def assist_apply(self, action, value=None):
+        """„Übernehmen“ aus der Hilfe – nur bekannte Aktionen. Rueckgabe: True, wenn etwas gemacht wurde."""
+        E = self.engine
+        if action == "start":
+            if not E.running:
+                self.toggle_engine()
+        elif action == "music_vol":
+            v = min(float(value), self.RBX_MAX_VOL) if self._guard_on() else float(value)
+            self.vol_music.set(v)
+            self.player.volume = v / 100
+            lbl = getattr(self, "music_vol_lbl", None)
+            if lbl is not None and lbl.winfo_exists():
+                lbl.config(text=f"{int(v)}%")
+        elif action == "mon_vol":
+            self.vol_mon.set(value)
+            E.mon_vol = float(value) / 100
+        elif action == "mic_vol":
+            self.vol_mic.set(value)
+            E.mic_gain = float(value) / 100 * 1.5
+        elif action == "mic_on":
+            self.mic_on.set(True)
+            E.mic_on = True
+        elif action == "mon_off":
+            self.mon_var.set("(aus)")
+            if E.running:
+                self._restart_engine()
+        elif action == "mon_voice_off":
+            self.mon_voice.set(False)
+            E.mon_voice = False
+        elif action == "mic_ns":
+            self.mic_ns.set(True)
+            self._apply_mic()
+        elif action == "stable":
+            self.stable.set(True)
+            E.stable = True
+            self._restart_engine()
+        elif action == "boost_off":
+            self.boost.set(0)
+            E.boost = 0
+        elif action == "rbx_guard":
+            self.rbx_guard.set(True)
+            self._apply_guard()
+        elif action == "rbx_rules":
+            self.rbx_rules.set(True)
+            core.ROBLOX_RULES = True
+        elif action == "auto_censor":
+            self.auto_censor.set(True)
+            self._auto_changed()
+        elif action in ("lc_mic", "lc_app"):
+            getattr(self, action).set(True)
+            self._lc_apply(action[3:])
+        elif action == "cen_sens" and value in core.SENS_LEVELS:
+            self.cen_sens.set(value)
+            self._apply_sens()
+        elif action == "cen_mode" and value in ("beep", "sound", "silence"):
+            self.cen_mode.set(value)
+            self._sync_lc()
+        elif action == "cen_vol":
+            self.cen_vol.set(value)
+            self._sync_lc()
+        elif action == "lc_speed" and value in ("fast", "normal"):
+            self.lc_speed.set(value)
+            self._lc_speed_changed()
+        elif action == "target" and value in ("roblox", "discord"):
+            self.target.set(value)
+            self._switch_target()
+            self.after_idle(lambda: self._rebuild_keep("diag"))
+        elif action == "diagnose":
+            self.run_diagnose()
+            return True
+        elif action == "update":
+            self.check_updates(silent=False)
+            return True
+        elif action == "open_tab" and value in ("conn", "sound", "music", "censor", "diag"):
+            self._rebuild_keep(value)
+            return True
+        else:
+            return False
+        self._save()
+        self.status_txt.set("✓ Übernommen: " + (assistant.ACTIONS.get(action, action) if assistant else action))
+        self._render_assist()
+        return True
+
+    def _assist_ui(self, col):
+        T = self.T
+        if assistant is None:
+            return
+        box = self.section(col, "🧭 Hilfe")
+        self.lbl(box, "Was klappt nicht? Wähle ein Problem oder beschreib es kurz. CleanVC schaut sich deine "
+                      "Einstellungen an und schlägt etwas vor – geändert wird erst, wenn du auf „Übernehmen“ klickst.",
+                 8, muted=True, bg=T["panel"], wraplength=680, justify="left").pack(anchor="w", padx=14, pady=(8, 6))
+        row = tk.Frame(box, bg=T["panel"])
+        row.pack(fill="x", padx=14, pady=(0, 6))
+        if not hasattr(self, "assist_q"):
+            self.assist_q = tk.StringVar(value="")
+        cb = ttk.Combobox(row, textvariable=self.assist_q, values=[t for _, t, _ in assistant.PROBLEMS], width=46)
+        cb.pack(side="left", padx=(0, 6))
+        go = lambda *a: self.assist_ask(self.assist_q.get())
+        cb.bind("<<ComboboxSelected>>", go)
+        cb.bind("<Return>", go)
+        self.btn(row, "Hilfe zeigen", go, accent=True, small=True).pack(side="left")
+        self.assist_box = tk.Frame(box, bg=T["panel"])
+        self.assist_box.pack(fill="x", padx=14, pady=(0, 8))
+        self._render_assist()
+
+    def assist_ask(self, text):
+        self.assist_key = assistant.match_problem(text) if assistant else None
+        self.assist_text = text
+        self._render_assist()
+        return self.assist_key
+
+    def _render_assist(self):
+        box = getattr(self, "assist_box", None)
+        if assistant is None or box is None or not box.winfo_exists():
+            return
+        T = self.T
+        for w in box.winfo_children():
+            w.destroy()
+        if not getattr(self, "assist_text", ""):
+            return
+        res = assistant.advise(getattr(self, "assist_key", None), self._assist_state())
+        self.lbl(box, res["title"], 10, bold=True, bg=T["panel"]).pack(anchor="w", pady=(4, 2))
+        self.lbl(box, res["explain"], 9, bg=T["panel"], wraplength=680, justify="left").pack(anchor="w", pady=(0, 6))
+        for tip in res["tips"]:
+            row = tk.Frame(box, bg=T["panel"])
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text="✓" if tip["ok"] else ("→" if tip["action"] else "•"), bg=T["panel"],
+                     fg="#1ed760" if tip["ok"] else T["acc"], font=(FONT, 10, "bold"), width=2).pack(side="left", anchor="n")
+            if tip["action"]:
+                self.btn(row, {"open_tab": "Öffnen", "diagnose": "Starten", "update": "Starten", "start": "Starten",
+                          "target": "Discord nehmen"}.get(tip["action"], "Übernehmen"),
+                         lambda t=tip: self.assist_apply(t["action"], t["value"]), small=True).pack(side="right", anchor="n")
+            self.lbl(row, tip["text"], 9, bg=T["panel"], wraplength=560, justify="left").pack(side="left", fill="x",
+                                                                                             expand=True)
+
     def _set_diag(self, col):
         T = self.T
+        self._assist_ui(col)
         box = self.section(col, "Diagnosezentrum")
         r = self.setting_row(box, "Alles prüfen", "Kabel, Mikro, Verbindung, Pakete, Internet, Updates und Fehlerprotokoll. "
                              "Dauert ein paar Sekunden.", last=True)
@@ -6883,6 +7188,7 @@ class App(tk.Tk):
             self._diag_busy = False
             self.diag_result = arg
             self._render_diag()
+            self._render_assist()          # Hilfe nutzt die Diagnose-Ergebnisse
             bad = sum(c.status in ("err", "warn") for c in arg)
             self.status_txt.set("🩺 Diagnose fertig – " + (f"{bad} Hinweis(e)" if bad else "alles in Ordnung"))
         elif cmd == "wish":

@@ -114,102 +114,353 @@ def lan_ip():
 PAGE = r"""<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#121212"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="referrer" content="no-referrer">
 <title>CleanVC</title><style>
-:root{--bg:#121212;--panel:#1a1a1a;--card:#242424;--fg:#f2f2f2;--mut:#a0a0a0;--acc:#1db954;--acc2:#1db954}
+:root{--bg:#121212;--panel:#1a1a1a;--card:#242424;--fg:#f2f2f2;--mut:#a0a0a0;--acc:#1db954;--red:#ff6b81}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;margin:0}
-body{font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding-bottom:40px}
-.hero{position:relative;padding:calc(18px + env(safe-area-inset-top)) 18px 20px;overflow:hidden}
-.bgblur{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(50px);opacity:.25;transition:background-image .4s}
-.hero:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(13,15,23,.15),var(--bg) 92%)}
+body{font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg);padding-bottom:40px;overflow-x:hidden}
+button{font-family:inherit;cursor:pointer}button:disabled{opacity:.35}
+.hero{position:relative;padding:calc(18px + env(safe-area-inset-top)) 18px 16px;overflow:hidden}
+.bgblur{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(50px);opacity:.25}
+.hero:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(18,18,18,.15),var(--bg) 92%)}
 .hero>*{position:relative;z-index:1}
-.top{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:16px}
 .logo{width:34px;height:34px;border-radius:50%;background:var(--acc);color:#000;display:grid;place-items:center;font-weight:800}
-.top b{font-size:18px}.top small{margin-left:auto;color:var(--mut);font-size:12px;display:flex;align-items:center;gap:6px}
-.dot{width:8px;height:8px;border-radius:50%;background:#2fd27a;box-shadow:0 0 8px #2fd27a}
+.top b{font-size:18px}.top small{margin-left:auto;color:var(--mut);font-size:12px;display:flex;align-items:center;gap:6px;min-width:0}
+.top small span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc);flex:none}
 .np{display:flex;flex-direction:column;align-items:center;text-align:center}
-.cover{width:min(62vw,250px);aspect-ratio:1;border-radius:14px;background:var(--card);box-shadow:0 18px 50px rgba(0,0,0,.55);background-size:cover;background-position:center;display:grid;place-items:center;font-size:64px}
-.title{font-size:20px;font-weight:800;margin-top:18px;line-height:1.25;padding:0 10px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cover{width:min(52vw,220px);aspect-ratio:1;border-radius:14px;background:var(--card);box-shadow:0 18px 50px rgba(0,0,0,.55);background-size:cover;background-position:center;display:grid;place-items:center;font-size:56px}
+.title{font-size:19px;font-weight:800;margin-top:16px;line-height:1.25;padding:0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sub{color:var(--mut);font-size:13px;margin-top:4px}
-.prog{width:100%;margin-top:18px}.bar{height:6px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden}
+.prog{width:100%;margin-top:14px}.bar{height:6px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden}
 .bar i{display:block;height:100%;width:0;background:var(--fg);border-radius:6px;transition:width .9s linear}
 .times{display:flex;justify-content:space-between;color:var(--mut);font-size:11px;margin-top:6px}
-.ctl{display:flex;align-items:center;justify-content:center;gap:22px;margin-top:10px}
-.ib{background:none;border:0;color:var(--fg);padding:8px;border-radius:50%;display:grid;place-items:center}
-.ib svg{width:30px;height:30px;fill:currentColor}.ib.sm svg{width:22px;height:22px}.ib.on{color:var(--acc2)}
-.play{width:70px;height:70px;border-radius:50%;border:0;background:var(--fg);display:grid;place-items:center}
+.ctl{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:8px}
+.ib{background:none;border:0;color:var(--fg);width:52px;height:52px;border-radius:50%;display:grid;place-items:center}
+.ib svg{width:30px;height:30px;fill:currentColor}.ib.sm svg{width:22px;height:22px}.ib.on{color:var(--acc)}
+.play{width:68px;height:68px;border-radius:50%;border:0;background:var(--fg);display:grid;place-items:center}
 .play svg{width:32px;height:32px;fill:#000}
-button:active{transform:scale(.93)}
-.vol{display:flex;align-items:center;gap:12px;margin:18px 2px 0}.vol svg{width:20px;height:20px;fill:var(--mut)}
-input[type=range]{-webkit-appearance:none;flex:1;height:6px;border-radius:6px;background:rgba(255,255,255,.12)}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.5)}
-.vol span{color:var(--mut);font-size:12px;width:40px;text-align:right}
-.chips{display:flex;gap:8px;margin-top:16px}.chip{flex:1;border:0;border-radius:14px;background:var(--card);color:var(--fg);padding:12px 6px;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
-.chip.on{background:var(--acc);color:#000}.chip.off{background:#3a1c25;color:#ff8a9a}
-.tabs{display:flex;margin:6px 16px 10px;background:var(--panel);border-radius:16px;padding:4px}
-.tabs button{flex:1;border:0;background:none;color:var(--mut);padding:11px;border-radius:12px;font-size:14px;font-weight:700}
+button:active{transform:scale(.95)}
+.vol{display:flex;align-items:center;gap:10px;margin:12px 2px 0}.vol svg{width:20px;height:20px;fill:var(--mut);flex:none}
+.vol span{color:var(--mut);font-size:12px;width:42px;text-align:right;flex:none}
+input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;height:44px;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:6px;background:rgba(255,255,255,.14)}
+input[type=range]::-moz-range-track{height:6px;border-radius:6px;background:rgba(255,255,255,.14)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+input[type=range]::-moz-range-thumb{width:26px;height:26px;border:0;border-radius:50%;background:#fff}
+input[type=range]:disabled{opacity:.35}
+.chips{display:flex;gap:8px;margin-top:12px}.chip{flex:1;min-height:48px;border:0;border-radius:14px;background:var(--card);color:var(--fg);padding:10px 6px;font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:6px}
+.chip.on{background:var(--acc);color:#000}.chip.off{background:#3a1c25;color:var(--red)}
+.tabs{display:flex;margin:6px 12px 12px;background:var(--panel);border-radius:16px;padding:4px;position:sticky;top:0;z-index:5}
+.tabs button{flex:1;min-width:0;min-height:44px;border:0;background:none;color:var(--mut);padding:8px 2px;border-radius:12px;font-size:13px;font-weight:700;white-space:nowrap}
 .tabs .on{background:var(--card);color:var(--fg)}
-.list{padding:0 12px}.song{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;color:var(--fg);padding:8px;border-radius:14px;text-align:left}
-.song:active,.song.cur{background:var(--panel)}.th{width:46px;height:46px;border-radius:10px;flex:none;background-size:cover;background-position:center;display:grid;place-items:center;font-weight:800;color:#fff}
+.pane{display:none}.pane.show{display:block}
+.list{padding:0 10px}.song{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;border:0;background:none;color:var(--fg);padding:6px 8px;border-radius:14px;text-align:left}
+.song:active,.song.cur{background:var(--panel)}.th{width:46px;height:46px;border-radius:10px;flex:none;background-size:cover;background-position:center;display:grid;place-items:center;font-weight:800;color:#fff;font-size:20px}
 .sn{flex:1;min-width:0}.sn b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sn small{color:var(--mut);font-size:11px}.song.cur b{color:var(--acc2)}
-.eq{display:flex;gap:2px;align-items:flex-end;height:16px}.eq i{width:3px;background:var(--acc2);border-radius:2px;animation:eq .8s infinite ease-in-out}
+.sn small{color:var(--mut);font-size:11px}.song.cur b{color:var(--acc)}
+.eq{display:flex;gap:2px;align-items:flex-end;height:16px}.eq i{width:3px;background:var(--acc);border-radius:2px;animation:eq .8s infinite ease-in-out}
 .eq i:nth-child(2){animation-delay:.2s}.eq i:nth-child(3){animation-delay:.4s}@keyframes eq{0%,100%{height:4px}50%{height:16px}}
-.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;padding:0 16px}
-.tile{border:0;border-radius:14px;min-height:86px;color:#fff;font-weight:700;font-size:14px;padding:12px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.bchips{display:flex;gap:8px;overflow-x:auto;padding:0 12px 10px;scrollbar-width:none}
+.bchips button{flex:none;min-height:44px;border:0;border-radius:22px;background:var(--card);color:var(--fg);padding:0 16px;font-size:14px;font-weight:600}
+.bchips button.on{background:var(--acc);color:#000}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:0 12px}
+.tile{border:0;border-radius:14px;min-height:76px;color:#fff;font-weight:700;font-size:14px;padding:12px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;gap:6px;box-shadow:0 6px 18px rgba(0,0,0,.35);overflow:hidden;word-break:break-word}
 .tile svg{width:22px;height:22px;fill:#fff;opacity:.9}
-.empty{color:var(--mut);text-align:center;padding:40px 20px;font-size:14px;line-height:1.5}
-.err{position:fixed;left:16px;right:16px;bottom:20px;background:#3a1c25;color:#ffb3bf;padding:12px;border-radius:14px;text-align:center;display:none;z-index:9}
+.big{display:block;width:calc(100% - 24px);margin:12px;min-height:52px;border:0;border-radius:14px;background:#3a1c25;color:var(--red);font-size:15px;font-weight:800}
+.mx{background:var(--panel);border-radius:16px;margin:0 12px 10px;padding:10px 12px 4px}
+.mxh{display:flex;justify-content:space-between;align-items:center;font-size:14px}.mxh span{color:var(--mut);font-size:13px}
+.mxr{display:flex;align-items:center;gap:10px}
+.mb{flex:none;width:48px;height:44px;border:0;border-radius:12px;background:var(--card);color:var(--fg);font-size:18px}
+.mb.on{background:#3a1c25;color:var(--red)}
+.hint{color:var(--mut);font-size:12px;line-height:1.45;padding:0 16px 10px}.hint.g{color:#f9a826}
+.lock{display:none;margin:0 12px 10px;padding:10px 12px;border-radius:12px;background:var(--panel);color:var(--mut);font-size:13px}
+.nope .lock{display:block}
+.empty{color:var(--mut);text-align:center;padding:36px 20px;font-size:14px;line-height:1.5}
+.err,.toast{position:fixed;left:16px;right:16px;bottom:20px;padding:12px;border-radius:14px;text-align:center;display:none;z-index:9}
+.err{background:#3a1c25;color:#ffb3bf}.toast{background:#2a2a2a;color:var(--fg)}
+#gate{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:30px;text-align:center;z-index:20}
+#gate .logo{width:64px;height:64px;font-size:30px}#gate p{color:var(--mut);line-height:1.5;font-size:15px}
 </style></head><body>
+<div id="gate"><div class="logo">♪</div><b>CleanVC Fernbedienung</b><p id="gatemsg">Verbinde …</p></div>
 <div class="hero"><div class="bgblur" id="bgb"></div>
 <div class="top"><div class="logo">♪</div><b>CleanVC</b><small><span class="dot"></span><span id="gm">verbunden</span></small></div>
 <div class="np"><div class="cover" id="cov">♪</div><div class="title" id="tt">Nichts ausgewählt</div><div class="sub" id="sub">Tippe unten auf einen Song</div>
 <div class="prog"><div class="bar"><i id="pb"></i></div><div class="times"><span id="t1">0:00</span><span id="t2">0:00</span></div></div>
-<div class="ctl"><button class="ib sm" id="shuf" onclick="c('shuffle')"><svg viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2 1.4-1.4zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4h-5.5zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2-3.2-3.1z"/></svg></button>
-<button class="ib" onclick="c('prev')"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
-<button class="play" onclick="c('play')"><svg id="pi" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
-<button class="ib" onclick="c('next')"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
-<button class="ib sm" id="loop" onclick="c('loop')"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg></button></div></div>
+<div class="ctl"><button class="ib sm m" id="shuf" aria-label="Zufall" onclick="c('shuffle')"><svg viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2 1.4-1.4zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4h-5.5zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2-3.2-3.1z"/></svg></button>
+<button class="ib m" aria-label="Zurück" onclick="c('prev')"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+<button class="play m" aria-label="Play/Pause" onclick="c('play')"><svg id="pi" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+<button class="ib m" aria-label="Weiter" onclick="c('next')"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+<button class="ib sm m" id="loop" aria-label="Wiederholen" onclick="c('loop')"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg></button></div></div>
 <div class="vol"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
-<input id="vol" type="range" min="0" max="200" oninput="vl.textContent=this.value+'%'" onchange="c('vol',this.value)"><span id="vl">100%</span></div>
-<div class="chips"><button class="chip" id="mic" onclick="c('mic')">🎙 Mikro</button><button class="chip" onclick="c('stopsfx')">⏹ Sounds stoppen</button></div></div>
-<div class="tabs"><button id="t_s" class="on" onclick="tab(1)">Songs</button><button id="t_b" onclick="tab(2)">Soundboard</button></div>
-<div id="songs" class="list"></div><div id="sounds" class="grid" style="display:none"></div><div class="err" id="err">⚠ Keine Verbindung zum PC – ist CleanVC offen?</div>
+<input id="vol" class="v" type="range" min="0" max="200" oninput="vl.textContent=this.value+'%'" onchange="c('vol',this.value)"><span id="vl">100%</span></div>
+<div class="chips"><button class="chip" id="mic" onclick="c('mic')">🎙 Mikro</button><button class="chip s" onclick="c('stopsfx')">⏹ Sounds stoppen</button></div></div>
+<div class="tabs"><button data-t="1" class="on" onclick="tab(1)">Songs</button><button data-t="2" onclick="tab(2)">Playlists</button><button data-t="3" onclick="tab(3)">Sounds</button><button data-t="4" onclick="tab(4)">Mischpult</button></div>
+<div class="pane show" id="p1"><div class="lock">🔒 Musik steuern ist für dieses Handy aus. Am PC unter Extras → Handy-Fernbedienung freigeben.</div><div id="songs" class="list"></div></div>
+<div class="pane" id="p2"><div class="lock">🔒 Musik steuern ist für dieses Handy aus.</div><div class="hint">Tippe auf eine Playlist, um zu wechseln.</div><div id="pls" class="list"></div></div>
+<div class="pane" id="p3"><div class="lock">🔒 Soundboard ist für dieses Handy aus.</div><div id="boards" class="bchips"></div><div id="sounds" class="grid"></div><button class="big s" onclick="c('stopsfx')">⏹ Alle stoppen</button></div>
+<div class="pane" id="p4"><div class="lock">🔒 Lautstärke ändern ist für dieses Handy aus.</div><div class="hint g" id="guard" style="display:none"></div><div id="mix"></div>
+<div class="hint">Der rote Knopf schaltet einen Kanal stumm. Mikro ganz aus: oben „Mikro“ antippen.</div></div>
+<div class="err" id="err">⚠ Keine Verbindung zum PC – ist CleanVC offen?</div><div class="toast" id="toast"></div>
 <script>
-const K=new URLSearchParams(location.search).get('k');let S=null;const $=id=>document.getElementById(id);
+const Q=new URLSearchParams(location.search);let K=Q.get('k'),T=localStorage.getItem('cvt')||'',S=null,DEAD=false,BUSY=false;
+if(K)history.replaceState(null,'',location.pathname);
+const $=id=>document.getElementById(id);
 const COLS=['#e8505b','#f9a826','#14b8a6','#3b82f6','#8b5cf6','#ec4899','#22c55e','#f97316','#06b6d4'];
 const col=s=>COLS[[...s].reduce((a,ch)=>a+ch.charCodeAt(0),0)%COLS.length];
-const fmt=s=>{s=Math.max(0,Math.floor(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
-function c(a,v){fetch('/api/cmd?k='+K+'&c='+a+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(()=>setTimeout(load,200))}
-function tab(n){$('songs').style.display=n==1?'':'none';$('sounds').style.display=n==2?'':'none';$('t_s').className=n==1?'on':'';$('t_b').className=n==2?'on':''}
-function esc(s){return s.replace(/[&<>"]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m]))}
+const fmt=s=>{s=Math.max(0,Math.floor(s||0));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const esc=s=>String(s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const api=p=>fetch(p,{headers:{'X-CleanVC-Token':T},cache:'no-store'});
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>e.style.display='none',2200)}
+function gone(m){DEAD=true;$('gatemsg').textContent=m;$('gate').style.display='flex'}
+function pair(){return fetch('/api/pair?k='+encodeURIComponent(K),{cache:'no-store'}).then(r=>{if(!r.ok)throw r.status;return r.json()}).then(d=>{T=d.t;K=null;localStorage.setItem('cvt',T)})}
+function lost(){T='';localStorage.removeItem('cvt');if(!K)gone('Dieses Handy wurde in CleanVC getrennt. Scanne den QR-Code am PC neu.')}
+function c(a,v){if(DEAD)return;api('/api/cmd?c='+a+(v!==undefined?'&v='+encodeURIComponent(v):'')).then(r=>{if(r.status==403)toast('🔒 Dafür hat dieses Handy keine Erlaubnis');else if(r.status==401)lost();setTimeout(load,200)}).catch(()=>{$('err').style.display='block'})}
+function tab(n){for(let i=1;i<5;i++)$('p'+i).classList.toggle('show',i==n);document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t==n))}
+function pl(i){c('playlist',i<0?'':S.playlists[i].n);tab(1)}
+function bd(i){c('board',S.boards[i])}
+function mx(k,v){c('mix',k+':'+v)}
 const PLAY='<path d="M8 5v14l11-7z"/>',PAUSE='<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
-function load(){fetch('/api/state?k='+K).then(r=>r.json()).then(d=>{$('err').style.display='none';if(!d.songs)return;$('gm').textContent=d.game||'verbunden';
-$('tt').textContent=d.title||'Nichts ausgewählt';$('sub').textContent=d.title?(d.view||'Alle Songs'):'Tippe unten auf einen Song';
-$('pi').innerHTML=d.playing?PAUSE:PLAY;$('pb').style.width=(d.len?100*d.pos/d.len:0)+'%';$('t1').textContent=fmt(d.pos);$('t2').textContent=fmt(d.len);
-$('shuf').classList.toggle('on',d.shuffle);$('loop').classList.toggle('on',d.loop);
-const m=$('mic');m.className='chip '+(d.mic?'on':'off');m.textContent=d.mic?'🎙 Mikro an':'🔇 Mikro aus';
-const v=$('vol');if(document.activeElement!==v){v.value=d.vol;$('vl').textContent=d.vol+'%'}
-const cu=d.cur>=0?'/api/cover?k='+K+'&i='+d.cur+'&s='+d.sig:'';
-if(cu!==load.cu){load.cu=cu;$('cov').style.backgroundImage=cu?'url('+cu+')':'';$('cov').textContent=cu?'':'♪';$('bgb').style.backgroundImage=cu?'url('+cu+')':''}
-if(d.sig!==load.sig||d.cur!==load.cur||d.playing!==load.pl){load.sig=d.sig;load.cur=d.cur;load.pl=d.playing;
-$('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(/api/cover?k='+K+'&i='+i+'&s='+d.sig+')"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?'🔒 gesperrt (nicht jugendfrei)':(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">Noch keine Songs.<br>Lade am PC welche über YouTube.</div>';
-$('sounds').innerHTML=d.sounds.length?d.sounds.map((s,i)=>'<button class="tile" style="background:'+col(s)+'" onclick="c(\'sound\','+i+')"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>'+esc(s)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">Noch keine Sounds im Soundboard.</div>'}
-}).catch(()=>{$('err').style.display='block'})}
+const SPK='<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg>';
+function load(){if(DEAD||BUSY)return;
+ if(!T){if(!K)return gone('Scanne den QR-Code in CleanVC (Extras → Handy-Fernbedienung) mit der Handy-Kamera.');
+  BUSY=true;pair().then(()=>{BUSY=false;load()}).catch(e=>{BUSY=false;gone(e==429?'Zu viele Versuche – warte eine Minute und scanne dann neu.':e==409?'Zu viele Geräte verbunden. Trenne zuerst eins in CleanVC.':'Dieser QR-Code ist nicht mehr gültig. Zeig in CleanVC den neuen QR-Code und scanne ihn.')});return}
+ api('/api/state').then(r=>{if(r.status==401){lost();throw 0}return r.json()}).then(render).catch(e=>{if(e!==0)$('err').style.display='block'})}
+function render(d){$('err').style.display='none';if(!d.songs)return;S=d;const P=d.perms||{};
+ $('gm').textContent=d.game||d.dev||'verbunden';
+ $('tt').textContent=d.title||'Nichts ausgewählt';$('sub').textContent=d.title?(d.view||'Alle Songs'):'Tippe unten auf einen Song';
+ $('pi').innerHTML=d.playing?PAUSE:PLAY;$('pb').style.width=(d.len?100*d.pos/d.len:0)+'%';$('t1').textContent=fmt(d.pos);$('t2').textContent=fmt(d.len);
+ $('shuf').classList.toggle('on',d.shuffle);$('loop').classList.toggle('on',d.loop);
+ const m=$('mic');m.className='chip '+(d.mic?'on':'off');m.textContent=d.mic?'🎙 Mikro an':'🔇 Mikro stumm';m.disabled=!P.mic;
+ document.querySelectorAll('.m').forEach(b=>b.disabled=!P.music);document.querySelectorAll('.s').forEach(b=>b.disabled=!P.sfx);
+ $('p1').classList.toggle('nope',!P.music);$('p2').classList.toggle('nope',!P.music);$('p3').classList.toggle('nope',!P.sfx);$('p4').classList.toggle('nope',!P.vol);
+ const v=$('vol');v.disabled=!P.vol;if(d.guard)v.max=d.guard;else v.max=200;if(document.activeElement!==v){v.value=d.vol;$('vl').textContent=d.vol+'%'}
+ const cu=d.cur>=0?'/api/cover?t='+T+'&i='+d.cur+'&s='+d.sig:'';
+ if(cu!==render.cu){render.cu=cu;$('cov').style.backgroundImage=cu?'url('+cu+')':'';$('cov').textContent=cu?'':'♪';$('bgb').style.backgroundImage=cu?'url('+cu+')':''}
+ const k1=[d.sig,d.cur,d.playing,P.music].join('|');
+ if(k1!==render.k1){render.k1=k1;
+  $('songs').innerHTML=d.songs.length?d.songs.map((s,i)=>'<button class="song'+(i==d.cur?' cur':'')+'" '+(P.music?'':'disabled ')+'onclick="c(\'song\','+i+')"><div class="th" style="background-color:'+col(s.n)+';background-image:url(/api/cover?t='+T+'&i='+i+'&s='+d.sig+')"></div><div class="sn"><b>'+esc(s.n)+'</b><small>'+(s.locked?'🔒 gesperrt (nicht jugendfrei)':esc(s.d||''))+'</small></div>'+(i==d.cur&&d.playing?'<div class="eq"><i></i><i></i><i></i></div>':'')+'</button>').join(''):'<div class="empty">Noch keine Songs.<br>Lade am PC welche über YouTube.</div>'}
+ const k2=JSON.stringify([d.playlists,d.view,P.music]);
+ if(k2!==render.k2){render.k2=k2;const dis=P.music?'':'disabled ';
+  $('pls').innerHTML='<button class="song'+(d.view?'':' cur')+'" '+dis+'onclick="pl(-1)"><div class="th" style="background:#1db954">♪</div><div class="sn"><b>Alle Songs</b><small>'+d.total+' Songs</small></div></button>'+
+  (d.playlists||[]).map((p,i)=>'<button class="song'+(p.n==d.view?' cur':'')+'" '+dis+'onclick="pl('+i+')"><div class="th" style="background:'+col(p.n)+'">≡</div><div class="sn"><b>'+esc(p.n)+'</b><small>'+p.c+' Songs</small></div></button>').join('')}
+ const k3=JSON.stringify([d.boards,d.board,d.sounds,P.sfx]);
+ if(k3!==render.k3){render.k3=k3;const dis=P.sfx?'':'disabled ';
+  $('boards').innerHTML=(d.boards||[]).length>1?d.boards.map((b,i)=>'<button '+dis+'class="'+(b==d.board?'on':'')+'" onclick="bd('+i+')">'+esc(b)+'</button>').join(''):'';
+  $('sounds').innerHTML=(d.sounds||[]).length?d.sounds.map(s=>'<button '+dis+'class="tile" style="background:'+col(s.n)+'" onclick="c(\'sound\','+s.i+')">'+SPK+esc(s.n)+'</button>').join(''):'<div class="empty" style="grid-column:1/-1">Keine Sounds in diesem Board.</div>'}
+ const g=$('guard');g.style.display=d.guard?'block':'none';if(d.guard)g.textContent='🛡 Roblox-Schutz an: Musik höchstens '+d.guard+' %';
+ const k4=JSON.stringify([(d.mix||[]).map(x=>[x.k,x.n,x.max]),P.vol,d.guard]);
+ if(k4!==render.k4){render.k4=k4;const dis=P.vol?'':'disabled ';
+  $('mix').innerHTML=(d.mix||[]).map(x=>'<div class="mx"><div class="mxh"><b>'+esc(x.n)+'</b><span id="mv_'+x.k+'"></span></div><div class="mxr"><input '+dis+'type="range" id="mr_'+x.k+'" min="0" max="'+(x.k=='music'&&d.guard?d.guard:x.max)+'" oninput="$(\'mv_'+x.k+'\').textContent=this.value+\'%\'" onchange="mx(\''+x.k+'\',this.value)"><button '+dis+'class="mb" id="mm_'+x.k+'" aria-label="stumm" onclick="c(\'mute\',\''+x.k+'\')">🔇</button></div></div>').join('')}
+ (d.mix||[]).forEach(x=>{const r=$('mr_'+x.k);if(!r)return;if(document.activeElement!==r){r.value=x.v;$('mv_'+x.k).textContent=x.mute?'stumm':x.v+'%'}$('mm_'+x.k).classList.toggle('on',!!x.mute)})}
 load();setInterval(load,1000);
 </script></body></html>"""
 
+# Rechte pro Handy
+PERMS = ("music", "vol", "mic", "sfx")
+PERM_LABELS = {"music": "Musik", "vol": "Lautstärke", "mic": "Mikro", "sfx": "Soundboard"}
+CMD_PERM = {"play": "music", "next": "music", "prev": "music", "shuffle": "music", "loop": "music",
+            "song": "music", "playlist": "music", "vol": "vol", "mix": "vol", "mute": "vol",
+            "mic": "mic", "sound": "sfx", "stopsfx": "sfx", "board": "sfx"}
+MIX_KEYS = ("music", "mic", "sfx", "app", "dc")
+
+
+def ua_short(ua):
+    """User-Agent -> kurzer Name wie 'iPhone · Safari'."""
+    u = ua or ""
+    dev = ("iPhone" if "iPhone" in u else "iPad" if "iPad" in u else "Android" if "Android" in u else
+           "Windows" if "Windows" in u else "Mac" if "Macintosh" in u else "Linux" if "Linux" in u else "Gerät")
+    br = ("Edge" if "Edg" in u else "Samsung" if "SamsungBrowser" in u else "Opera" if "OPR/" in u else
+          "Firefox" if ("Firefox" in u or "FxiOS" in u) else "Chrome" if ("Chrome" in u or "CriOS" in u) else
+          "Safari" if "Safari" in u else "Browser")
+    return f"{dev} · {br}"
+
+
+def _hash(tok):
+    import hashlib
+    return hashlib.sha256(tok.encode("utf-8")).hexdigest()
+
 
 class Remote:
-    """Kleiner Webserver im WLAN. Befehle gehen ueber on_cmd(cmd, wert) an die App (thread-sicher per Queue)."""
+    """Kleiner Webserver im WLAN. Befehle gehen ueber on_cmd(cmd, wert) an die App (thread-sicher per Queue).
 
-    def __init__(self, get_state, on_cmd, port=8765, get_cover=None):
+    Sicherheit: Der Schluessel aus dem QR-Code dient nur zum Koppeln. Jedes Handy bekommt dabei ein eigenes
+    Geraete-Token (gespeichert wird nur dessen Hash) mit eigenen Rechten. Nur vom PC selbst (127.0.0.1, z. B.
+    Stream Deck) darf der Schluessel direkt Befehle schicken."""
+
+    MAX_DEVICES = 10
+    LOCK_FAILS = 10          # so viele falsche Schluessel pro Minute -> 60 s Sperre
+
+    def __init__(self, get_state, on_cmd, port=8765, get_cover=None, on_devices=None, host="0.0.0.0"):
         self.get_state, self.on_cmd, self.port, self.get_cover = get_state, on_cmd, port, get_cover
-        self.key = secrets.token_urlsafe(6)
+        self.on_devices, self.host = on_devices, host
+        self.key = self.new_key()
         self.httpd = None
+        self.devices = {}            # hash -> dict(id, name, ua, added, seen, perms)
+        self._lock = threading.Lock()
+        self._fails = []
+
+    @staticmethod
+    def new_key():
+        return secrets.token_urlsafe(9)
 
     @property
     def url(self):
         return f"http://{lan_ip()}:{self.port}/?k={self.key}"
+
+    # ── Geraete ──
+    def load_devices(self, lst):
+        out = {}
+        for d in lst or []:
+            try:
+                h = str(d["h"])
+                if len(h) != 64:
+                    continue
+                perms = {p: bool((d.get("perms") or {}).get(p, True)) for p in PERMS}
+                out[h] = dict(id=h[:12], name=str(d.get("name") or "Handy")[:40], ua=str(d.get("ua") or "")[:200],
+                              added=float(d.get("added") or 0), seen=float(d.get("seen") or 0), perms=perms)
+            except Exception:
+                continue
+        with self._lock:
+            self.devices = out
+
+    def export_devices(self):
+        with self._lock:
+            return [dict(h=h, id=d["id"], name=d["name"], ua=d["ua"], added=d["added"], seen=d["seen"],
+                         perms=dict(d["perms"])) for h, d in sorted(self.devices.items(), key=lambda x: -x[1]["added"])]
+
+    def _notify(self, msg=None):
+        if self.on_devices:
+            try:
+                self.on_devices(msg)
+            except Exception:
+                _log.debug("ignoriert", exc_info=True)
+
+    def _locked(self):
+        now = time.time()
+        self._fails = [t for t in self._fails if now - t < 60]
+        return len(self._fails) >= self.LOCK_FAILS
+
+    def check_key(self, key):
+        import hmac
+        with self._lock:
+            if self._locked():
+                return None
+            ok = bool(key) and hmac.compare_digest(str(key).encode("utf-8"), self.key.encode("utf-8"))
+            if not ok:
+                self._fails.append(time.time())
+            return ok
+
+    def pair(self, key, ua=""):
+        """Neues Handy koppeln. Rueckgabe: (http_code, token_oder_meldung)."""
+        ok = self.check_key(key)
+        if ok is None:
+            return 429, "Zu viele Versuche"
+        if not ok:
+            return 403, "Falscher Schlüssel"
+        tok = secrets.token_urlsafe(24)
+        h = _hash(tok)
+        now = time.time()
+        with self._lock:
+            if len(self.devices) >= self.MAX_DEVICES:
+                return 409, "Zu viele Geräte"
+            base = ua_short(ua)
+            names = {d["name"] for d in self.devices.values()}
+            name, n = base, 2
+            while name in names:
+                name, n = f"{base} {n}", n + 1
+            self.devices[h] = dict(id=h[:12], name=name, ua=str(ua)[:200], added=now, seen=now,
+                                   perms={p: True for p in PERMS})
+        self._notify(f"📱 Neues Handy verbunden: {name}")
+        return 200, tok
+
+    def device_for(self, token, touch=True):
+        if not token:
+            return None
+        h = _hash(str(token))
+        with self._lock:
+            d = self.devices.get(h)
+            if d and touch:
+                d["seen"] = time.time()
+            return dict(d, perms=dict(d["perms"])) if d else None
+
+    def revoke(self, dev_id):
+        with self._lock:
+            hs = [h for h, d in self.devices.items() if d["id"] == dev_id]
+            for h in hs:
+                name = self.devices.pop(h)["name"]
+        if hs:
+            self._notify(f"🔌 Getrennt: {name}")
+        return bool(hs)
+
+    def revoke_all(self):
+        """Alle Handys trennen und neuen Schluessel erzeugen (alte QR-Codes/Links gehen nicht mehr)."""
+        with self._lock:
+            self.devices = {}
+            self.key = self.new_key()
+            self._fails = []
+        self._notify("🔌 Alle Handys getrennt – neuer QR-Schlüssel erstellt")
+        return self.key
+
+    def set_perm(self, dev_id, perm, on):
+        if perm not in PERMS:
+            return False
+        with self._lock:
+            hit = [d for d in self.devices.values() if d["id"] == dev_id]
+            for d in hit:
+                d["perms"][perm] = bool(on)
+        if hit:
+            self._notify(None)
+        return bool(hit)
+
+    # ── Anfragen ──
+    def handle(self, path, token="", ua="", ip=""):
+        """Reine Logik einer GET-Anfrage. Rueckgabe: (code, body(bytes|str), content_type, cache)."""
+        u = urllib.parse.urlparse(path)
+        q = urllib.parse.parse_qs(u.query)
+        arg = lambda n, d="": q.get(n, [d])[0]
+        txt = "text/plain; charset=utf-8"
+        js = "application/json"
+        if u.path == "/":
+            return 200, PAGE, "text/html; charset=utf-8", False
+        if u.path == "/api/pair":
+            code, res = self.pair(arg("k"), ua)
+            if code != 200:
+                return code, json.dumps({"error": res}), js, False
+            return 200, json.dumps({"t": res}), js, False
+        token = token or arg("t")
+        dev = self.device_for(token)
+        if dev is None and ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and arg("k"):
+            ok = self.check_key(arg("k"))          # nur vom PC selbst (Stream Deck): Schluessel = alle Rechte
+            if ok is None:
+                return 429, "Zu viele Versuche", txt, False
+            if ok:
+                dev = dict(id="pc", name="Dieser PC", perms={p: True for p in PERMS})
+        if dev is None:
+            return 401, json.dumps({"error": "Nicht gekoppelt – QR-Code neu scannen."}), js, False
+        if u.path == "/api/state":
+            st = dict(self.get_state() or {})
+            st["perms"], st["dev"] = dev["perms"], dev["name"]
+            return 200, json.dumps(st), js, False
+        if u.path == "/api/cover":
+            f = self.get_cover(arg("i", "-1")) if self.get_cover else None
+            if f and os.path.exists(f):
+                with open(f, "rb") as fh:
+                    return 200, fh.read(), "image/jpeg", True
+            return 404, "", txt, False
+        if u.path == "/api/cmd":
+            c, v = arg("c"), q.get("v", [None])[0]
+            need = CMD_PERM.get(c)
+            if need is None:
+                return 400, json.dumps({"error": "Unbekannter Befehl"}), js, False
+            if not dev["perms"].get(need):
+                return 403, json.dumps({"error": f"Keine Erlaubnis: {PERM_LABELS[need]}"}), js, False
+            if v is not None:
+                v = str(v)[:120]
+            self.on_cmd(c, v)
+            return 200, "ok", txt, False
+        return 404, "nicht gefunden", txt, False
 
     def start(self):
         if self.httpd:
@@ -220,46 +471,27 @@ class Remote:
             def log_message(self, *a):
                 pass
 
-            def _send(self, code, body, ctype):
-                b = body.encode("utf-8")
+            def do_GET(self):
+                try:
+                    code, body, ctype, cache = remote.handle(self.path, self.headers.get("X-CleanVC-Token", ""),
+                                                             self.headers.get("User-Agent", ""), self.client_address[0])
+                except Exception:
+                    _log.debug("Fernbedienung-Fehler", exc_info=True)
+                    code, body, ctype, cache = 500, "Fehler", "text/plain", False
+                b = body.encode("utf-8") if isinstance(body, str) else body
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(b)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", "private, max-age=3600" if cache else "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
                 self.wfile.write(b)
 
-            def do_GET(self):
-                u = urllib.parse.urlparse(self.path)
-                q = urllib.parse.parse_qs(u.query)
-                if q.get("k", [""])[0] != remote.key:
-                    return self._send(403, "Falscher Link – scanne den QR-Code in CleanVC neu.", "text/plain; charset=utf-8")
-                if u.path == "/":
-                    return self._send(200, PAGE, "text/html; charset=utf-8")
-                if u.path == "/api/state":
-                    return self._send(200, json.dumps(remote.get_state()), "application/json")
-                if u.path == "/api/cover":
-                    f = remote.get_cover(q.get("i", ["-1"])[0]) if remote.get_cover else None
-                    if f and os.path.exists(f):
-                        with open(f, "rb") as fh:
-                            b = fh.read()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "image/jpeg")
-                        self.send_header("Content-Length", str(len(b)))
-                        self.send_header("Cache-Control", "max-age=3600")
-                        self.end_headers()
-                        self.wfile.write(b)
-                        return
-                    return self._send(404, "", "text/plain")
-                if u.path == "/api/cmd":
-                    remote.on_cmd(q.get("c", [""])[0], q.get("v", [None])[0])
-                    return self._send(200, "ok", "text/plain")
-                self._send(404, "nicht gefunden", "text/plain")
-
-        for port in (self.port, self.port + 1, self.port + 2):
+        for port in (self.port, self.port + 1, self.port + 2) if self.port else (0,):
             try:
-                self.httpd = ThreadingHTTPServer(("0.0.0.0", port), H)
-                self.port = port
+                self.httpd = ThreadingHTTPServer((self.host, port), H)
+                self.port = self.httpd.server_address[1]
                 break
             except OSError:
                 self.httpd = None
@@ -276,6 +508,197 @@ class Remote:
             except Exception:
                 _log.debug("ignoriert", exc_info=True)
         self.httpd = None
+
+
+# ───────────── Fernbedienung: Verbindung zur App (laeuft im Tk-Haupt-Thread) ─────────────
+def make_remote(app):
+    """Remote-Objekt der App anlegen (ohne zu starten). Geraete + Schluessel kommen aus app.cfg."""
+    if getattr(app, "remote", None) is not None:
+        return app.remote
+    state = {"v": {}}
+    app._remote_cache = state
+    r = Remote(lambda: state["v"], lambda c, v: app.hotq.put(("remote", (c, v))), get_cover=app._remote_cover,
+               on_devices=lambda msg: app.hotq.put(("remote", ("_devices", msg))))
+    if app.cfg.get("remote_key"):
+        r.key = app.cfg["remote_key"]
+    app.cfg["remote_key"] = r.key
+    r.load_devices(app.cfg.get("remote_devices") or [])
+    app.remote = r
+    return r
+
+
+def remote_cfg_devices(app):
+    r = getattr(app, "remote", None)
+    return r.export_devices() if r is not None else (app.cfg.get("remote_devices") or [])
+
+
+def _song_name(p):
+    return os.path.splitext(os.path.basename(p))[0]
+
+
+def remote_extra_state(app):
+    """Zusatz fuer /api/state: Mischpult, Soundboard (aktives Board), Playlists."""
+    import core
+    mute = getattr(app.engine, "mute", {}) or {}
+    mix = [dict(k=k, n=n, v=int(round(var.get())), max=int(mx), mute=bool(mute.get(k)))
+           for k, n, var, mx, _cb in app._mixer_channels() if k in MIX_KEYS]
+    board = getattr(app, "sb_board", core.ALL_BOARD)
+    boards = [core.ALL_BOARD] + list(getattr(app, "sound_boards", {}) or {})
+    idx = core.board_indices(app.sounds, getattr(app, "sound_boards", {}), board)
+    sounds = [dict(n=app.sounds[i]["name"][:30], i=i) for i in idx]
+    pls = [dict(n=n, c=len(l)) for n, l in app.playlists.items()]
+    return dict(mix=mix, guard=app.RBX_MAX_VOL if app._guard_on() else 0, boards=boards,
+                board=board if board in boards else core.ALL_BOARD, sounds=sounds, playlists=pls,
+                view=app.view or "", total=len(app.playlist))
+
+
+def set_mix(app, key, val):
+    """Lautstaerke eines Mischpult-Kanals setzen. Roblox-Schutz begrenzt die Musik. Rueckgabe: neuer Wert."""
+    for k, _n, var, mx, cb in app._mixer_channels():
+        if k == key:
+            val = max(0.0, min(float(mx), float(val)))
+            if k == "music" and app._guard_on():
+                val = min(val, float(app.RBX_MAX_VOL))
+            var.set(val)
+            cb(val)
+            return val
+    return None
+
+
+def remote_handle(app, rc, v):
+    """Befehl vom Handy (oder Stream Deck) ausfuehren – nur im Tk-Haupt-Thread aufrufen."""
+    if rc == "_devices":
+        app.cfg["remote_devices"] = remote_cfg_devices(app)
+        app._save()
+        if v:
+            app.status_txt.set(v)
+        remote_devices_refresh(app)
+        return
+    try:
+        if rc == "play":
+            app.play_pause()
+        elif rc == "next":
+            app.next_track(False)
+        elif rc == "prev":
+            app.prev_track()
+        elif rc == "mic":
+            app.mic_on.set(not app.mic_on.get())
+            app.engine.mic_on = app.mic_on.get()
+        elif rc == "shuffle":
+            app._toggle_shuffle()
+        elif rc == "loop":
+            app._toggle_loop()
+        elif rc == "stopsfx":
+            app.engine.sfx.stop()
+        elif rc == "vol" and v is not None:
+            set_mix(app, "music", v)
+        elif rc == "mix" and v and ":" in v:
+            k, val = v.split(":", 1)
+            set_mix(app, k, val)
+        elif rc == "mute" and v in MIX_KEYS:
+            app._mixer_mute(v)
+        elif rc == "song" and v is not None:
+            vis = app._remote_vis()
+            i = int(v)
+            if 0 <= i < len(vis):
+                app.play_from_view(vis[i])
+        elif rc == "sound" and v is not None:
+            app.play_sound(int(v))
+        elif rc == "board" and v is not None:
+            app.set_board(v)
+        elif rc == "playlist" and v is not None:
+            if not v or v in app.playlists:
+                app.set_view(v or None)
+        else:
+            return
+    except (ValueError, TypeError):
+        return
+    except Exception:
+        _log.debug("Fernbedienung-Befehl %s fehlgeschlagen", rc, exc_info=True)
+    if getattr(app, "_remote_cache", None) is not None:
+        try:
+            app._remote_cache["v"] = app._remote_state()       # Handy sieht die Aenderung sofort
+        except Exception:
+            _log.debug("ignoriert", exc_info=True)
+
+
+def _ago(t):
+    if not t:
+        return "nie"
+    s = max(0, time.time() - t)
+    if s < 60:
+        return "gerade eben"
+    if s < 3600:
+        return f"vor {int(s // 60)} Min."
+    if s < 86400:
+        return f"vor {int(s // 3600)} Std."
+    return time.strftime("am %d.%m.", time.localtime(t))
+
+
+def remote_devices_ui(app, box):
+    """Liste "Verbundene Geraete" in der Fernbedienungs-Karte (Extras)."""
+    import tkinter as tk
+    fr = tk.Frame(box, bg=app.T["panel"])
+    fr.pack(fill="x", padx=18, pady=(0, 14))
+    app._rdev_frame = fr
+    remote_devices_refresh(app)
+
+
+def remote_devices_refresh(app):
+    import tkinter as tk
+    fr = getattr(app, "_rdev_frame", None)
+    if fr is None or not fr.winfo_exists():
+        return
+    if getattr(app, "_rdev_after", None):
+        try:
+            app.after_cancel(app._rdev_after)
+        except Exception:
+            pass
+    app._rdev_after = app.after(20000, lambda: remote_devices_refresh(app))
+    for w in fr.winfo_children():
+        w.destroy()
+    T = app.T
+    r = make_remote(app)
+    devs = r.export_devices()
+    tk.Frame(fr, bg=T.get("border", T["card"]), height=1).pack(fill="x", pady=(0, 10))
+    app.lbl(fr, f"Verbundene Geräte ({len(devs)})", 10, bold=True, bg=T["panel"]).pack(anchor="w")
+    app.lbl(fr, "Jedes Handy bekommt beim ersten Scannen einen eigenen Zugang. Mit den Schaltern legst du fest, "
+                "was es darf.", 8, muted=True, bg=T["panel"], wraplength=640, justify="left").pack(anchor="w", pady=(2, 6))
+    if not devs:
+        app.lbl(fr, "Noch kein Handy verbunden.", 9, muted=True, bg=T["panel"]).pack(anchor="w", pady=(0, 6))
+    for d in devs:
+        card = tk.Frame(fr, bg=T["card"])
+        card.pack(fill="x", pady=4)
+        top = tk.Frame(card, bg=T["card"])
+        top.pack(fill="x", padx=12, pady=(8, 2))
+        app.btn(top, "Trennen", lambda i=d["id"]: r.revoke(i), small=True).pack(side="right")
+        app.lbl(top, "📱 " + d["name"], 10, bold=True, bg=T["card"]).pack(anchor="w")
+        added = time.strftime("%d.%m.%Y", time.localtime(d["added"])) if d["added"] else "?"
+        app.lbl(top, f"Zuletzt gesehen: {_ago(d['seen'])}  ·  verbunden seit {added}", 8, muted=True,
+                bg=T["card"]).pack(anchor="w")
+        pr = tk.Frame(card, bg=T["card"])
+        pr.pack(fill="x", padx=12, pady=(6, 10))
+        for p in PERMS:
+            var = tk.BooleanVar(master=fr, value=d["perms"].get(p, True))
+            app.switch(pr, var, lambda p=p, var=var, i=d["id"]: r.set_perm(i, p, var.get())).pack(side="left")
+            app.lbl(pr, PERM_LABELS[p], 9, bg=T["card"]).pack(side="left", padx=(6, 16))
+    app.btn(fr, "⛔ Alle trennen + neuen Schlüssel", lambda: remote_reset_all(app), small=True).pack(anchor="w", pady=(8, 0))
+
+
+def remote_reset_all(app):
+    from tkinter import messagebox
+    if not messagebox.askyesno("CleanVC", "Alle Handys trennen und einen neuen QR-Schlüssel erstellen?\n\n"
+                                          "Alte QR-Codes und kopierte Links gehen dann nicht mehr – auch "
+                                          "Stream-Deck-Links musst du neu kopieren."):
+        return
+    r = make_remote(app)
+    app.cfg["remote_key"] = r.revoke_all()
+    app.cfg["remote_devices"] = []
+    app._save()
+    try:
+        app._refresh_remote_ui()
+    except Exception:
+        _log.debug("ignoriert", exc_info=True)
 
 
 def qr_image(text, size=220):
@@ -538,16 +961,209 @@ def resolve_music_link(url):
 
 
 # ═══════════════════ Songwünsche + Join-Sound über einen eigenen Discord-Bot ═══════════════════
+DEFAULT_WISH_MSG = "🎵 Wird geladen: {song}"
+DEFAULT_NP_MSG = "▶ Läuft jetzt: {song} (Wunsch von {wer})"
+WISH_DEFAULTS = dict(skip="owner", role="", max=3, msg_wish=DEFAULT_WISH_MSG, msg_np=DEFAULT_NP_MSG)
+WISH_COOLDOWN = 15
+
+
+def clean_wish_cfg(d):
+    """Bot-Einstellungen pruefen (cfg "wish_cfg")."""
+    d = d if isinstance(d, dict) else {}
+    out = dict(WISH_DEFAULTS)
+    out["skip"] = "all" if d.get("skip") == "all" else "owner"
+    out["role"] = str(d.get("role") or "").strip().lstrip("@")[:60]
+    try:
+        out["max"] = max(1, min(20, int(d.get("max", 3))))
+    except (TypeError, ValueError):
+        out["max"] = 3
+    for k in ("msg_wish", "msg_np"):
+        t = str(d.get(k) or "").strip()
+        out[k] = t[:200] if t else WISH_DEFAULTS[k]
+    return out
+
+
+def bot_text(tpl, song="", wer=""):
+    """Eigenen Bot-Text fuellen: {song} und {wer}. Bewusst kein str.format (sicher bei beliebigem Text)."""
+    t = (tpl or "").strip() or DEFAULT_WISH_MSG
+    out = t.replace("{song}", f"**{song}**").replace("{wer}", wer or "?")
+    return out[:400]
+
+
+BOT_COMMANDS = {"!wunsch": "wish", "!song": "wish", "!play": "wish", "!np": "np", "!jetzt": "np",
+                "!skip": "skip", "!next": "skip", "!queue": "queue", "!q": "queue", "!warteschlange": "queue",
+                "!hilfe": "help", "!help": "help", "!cleanvc": "help"}
+
+
+def parse_bot_command(text):
+    """'!wunsch Song' -> ('wish', 'Song'). '!song' ohne Text = !np. Unbekannt -> None."""
+    t = (text or "").strip()
+    if not t.startswith("!"):
+        return None
+    head, _, rest = t.partition(" ")
+    cmd = BOT_COMMANDS.get(head.lower())
+    rest = rest.strip()
+    if cmd is None:
+        return None
+    if cmd == "wish":
+        if not rest:
+            return ("np", "") if head.lower() == "!song" else ("help", "")
+        return "wish", rest
+    return cmd, rest
+
+
+def skip_votes_needed(listeners):
+    """Stimmen fuer !skip: 2 oder die Haelfte der Leute im Sprachkanal (das Groessere),
+    aber nie mehr, als Leute da sind."""
+    n = int(listeners or 0)
+    if n <= 0:
+        return 2
+    return max(1, min(n, max(2, (n + 1) // 2)))
+
+
+def wish_block_reason(cfg, roles, is_owner, in_queue):
+    """None = Wunsch erlaubt, sonst Text fuer die Antwort."""
+    if is_owner:
+        return None
+    role = (cfg.get("role") or "").strip().lower()
+    if role and role not in [str(r).strip().lower() for r in (roles or [])]:
+        return f"🚫 Nur Leute mit der Rolle **{cfg.get('role')}** dürfen sich Songs wünschen."
+    mx = int(cfg.get("max") or 3)
+    if in_queue >= mx:
+        return (f"⏳ Du hast schon {in_queue} Wunsch in der Warteschlange – warte, bis er gespielt wurde."
+                if mx == 1 else
+                f"⏳ Du hast schon {in_queue} Wünsche in der Warteschlange (max. {mx}) – warte, bis einer gespielt wurde.")
+    return None
+
+
+class BotBrain:
+    """Die ganze Befehls-Logik des Wunsch-Bots – ohne Discord, damit sie testbar ist.
+    handle(text, ctx) -> Antworttext oder None. ctx: uid, who, channel, roles, owner(bool), listeners(int)."""
+
+    PENDING_MAX_AGE = 300
+
+    def __init__(self, on_wish, on_skip, now_playing, clock=time.time):
+        self.on_wish, self.on_skip, self.now_playing, self.clock = on_wish, on_skip, now_playing, clock
+        self.settings = dict(WISH_DEFAULTS)
+        self.me = ""                    # Discord-Name des PC-Besitzers
+        self.queue = []                 # [(titel, uid|None, wer)] – setzt die App regelmaessig
+        self._pending = {}              # wunsch_id -> (uid, zeit): wird noch geladen
+        self._cool = {}
+        self._votes, self._vote_song = set(), None
+        self._wid = 0
+        self._lock = threading.Lock()
+
+    def done(self, wid):
+        """Wunsch fertig geladen (oder fehlgeschlagen) -> uid des Wuenschenden."""
+        with self._lock:
+            v = self._pending.pop(int(wid), None)
+        return v[0] if v else None
+
+    def in_queue(self, uid):
+        now = self.clock()
+        with self._lock:
+            for k in [k for k, (_, t) in self._pending.items() if now - t > self.PENDING_MAX_AGE]:
+                self._pending.pop(k, None)
+            pend = sum(1 for u, _ in self._pending.values() if u == uid)
+        return pend + sum(1 for x in list(self.queue) if x[1] == uid)
+
+    def help_text(self):
+        s = self.settings
+        lines = ["**CleanVC** 🎵", "`!wunsch <Song oder Link>` – Song wünschen", "`!np` – was läuft gerade?",
+                 "`!queue` – die nächsten 5 Songs"]
+        if s.get("skip") == "all":
+            lines.append(f"`!skip` – Song überspringen (Abstimmung: {skip_votes_needed(0)} Stimmen "
+                         "oder die Hälfte im Sprachkanal)")
+        else:
+            lines.append("`!skip` – Song überspringen (nur " + (self.me or "der DJ") + ")")
+        extra = [f"max. {s.get('max', 3)} Wünsche pro Person"]
+        if s.get("role"):
+            extra.insert(0, f"wünschen nur mit Rolle **{s['role']}**")
+        lines.append("ℹ " + ", ".join(extra))
+        return "\n".join(lines)
+
+    def handle(self, text, ctx):
+        p = parse_bot_command(text)
+        if not p:
+            return None
+        cmd, arg = p
+        s = self.settings
+        uid, who, owner = ctx.get("uid"), ctx.get("who") or "?", bool(ctx.get("owner"))
+        if cmd == "help":
+            return self.help_text()
+        if cmd == "np":
+            return "🎧 Läuft gerade: **" + (self.now_playing() or "nichts") + "**"
+        if cmd == "queue":
+            q = list(self.queue)[:5]
+            with self._lock:
+                pend = len(self._pending)
+            if not q:
+                out = "📭 Die Warteschlange ist leer."
+            else:
+                out = "**Als Nächstes:**\n" + "\n".join(
+                    f"{i}. {t[:70]}" + (f" (Wunsch von {w})" if w else "") for i, (t, _u, w) in enumerate(q, 1))
+                if len(self.queue) > 5:
+                    out += f"\n… und {len(self.queue) - 5} weitere"
+            if pend:
+                out += f"\n⏳ {pend} Wunsch{'e' if pend != 1 else ''} wird gerade geladen."
+            return out
+        if cmd == "skip":
+            song = self.now_playing()
+            if not song:
+                return "Gerade läuft nichts."
+            if owner:
+                self._votes, self._vote_song = set(), None
+                self.on_skip(who)
+                return "⏭ Übersprungen."
+            if s.get("skip") != "all":
+                return "🚫 Nur " + (self.me or "der DJ") + " darf Songs überspringen."
+            with self._lock:
+                if self._vote_song != song:
+                    self._votes, self._vote_song = set(), song
+                self._votes.add(uid)
+                have, need = len(self._votes), skip_votes_needed(ctx.get("listeners", 0))
+                if have >= need:
+                    self._votes, self._vote_song = set(), None
+            if have >= need:
+                self.on_skip(who)
+                return f"⏭ Abstimmung geschafft ({have}/{need}) – Song wird übersprungen."
+            return f"🗳 Stimme gezählt: {have}/{need}. Noch {need - have} mit `!skip` nötig."
+        if cmd == "wish":
+            why = wish_block_reason(s, ctx.get("roles") or [], owner, self.in_queue(uid))
+            if why:
+                return why
+            now = self.clock()
+            with self._lock:
+                if not owner and now - self._cool.get(uid, -1e9) < WISH_COOLDOWN:
+                    return f"⏳ Kurz warten – max. ein Wunsch alle {WISH_COOLDOWN} Sekunden."
+                self._cool[uid] = now
+                self._wid += 1
+                wid = self._wid
+                self._pending[wid] = (uid, now)
+            self.on_wish(arg[:200], who, ctx.get("channel"), wid)
+            return bot_text(s.get("msg_wish"), arg[:80], who)
+        return None
+
+
 class WishBot:
     """Eigener Discord-Bot: Freunde schreiben  !wunsch <Song oder Link>  -> CleanVC laedt ihn in die Warteschlange.
-    !np zeigt den aktuellen Song. Ausserdem: meldet, wenn jemand in deinen Sprachkanal kommt (Join-Sound)."""
+    !np, !queue, !skip, !hilfe. Ausserdem: meldet, wenn jemand in deinen Sprachkanal kommt (Join-Sound).
+    Alles, was die App betrifft, geht ueber Callbacks (die App legt es in ihre hotq)."""
 
-    def __init__(self, on_wish, on_join, now_playing):
+    def __init__(self, on_wish, on_join, now_playing, on_skip=None):
         self.on_wish, self.on_join, self.now_playing = on_wish, on_join, now_playing
+        self.brain = BotBrain(on_wish, on_skip or (lambda who: None), now_playing)
         self.client = self.loop = self.thread = None
         self.status = "aus"
-        self.owner = ""          # dein Discord-Name (fuer den Join-Sound)
-        self._cool = {}
+        self.owner = ""          # dein Discord-Name, nur gesetzt wenn der Join-Sound an ist
+
+    @property
+    def me(self):
+        return self.brain.me
+
+    @me.setter
+    def me(self, v):
+        self.brain.me = (v or "").strip()
 
     @property
     def running(self):
@@ -560,8 +1176,24 @@ class WishBot:
         self.thread = threading.Thread(target=self._run, args=(token.strip(),), daemon=True)
         self.thread.start()
 
+    @staticmethod
+    def _listeners(guild, me, author):
+        """Menschen im Sprachkanal des Besitzers (sonst im Kanal des Schreibenden)."""
+        ch = None
+        try:
+            if guild is not None and me:
+                for vc in guild.voice_channels:
+                    if any(me in (m.name.lower(), m.display_name.lower()) for m in vc.members):
+                        ch = vc
+                        break
+            if ch is None and getattr(author, "voice", None) is not None:
+                ch = author.voice.channel
+            return sum(1 for m in ch.members if not m.bot) if ch is not None else 0
+        except Exception:
+            return 0
+
     def _run(self, token):
-        import asyncio, importlib, time as _t
+        import asyncio, importlib
         try:
             import discord
         except ImportError:
@@ -579,7 +1211,7 @@ class WishBot:
         intents.voice_states = True
         self.loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self.loop)
-        client = discord.Client(intents=intents)
+        client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.client = client
         bot = self
 
@@ -589,27 +1221,21 @@ class WishBot:
 
         @client.event
         async def on_message(msg):
-            if msg.author.bot:
+            if msg.author.bot or not msg.content.startswith("!"):
                 return
-            t = msg.content.strip()
-            low = t.lower()
-            for pre in ("!wunsch ", "!song ", "!play "):
-                if low.startswith(pre):
-                    q = t[len(pre):].strip()
-                    if not q:
-                        return
-                    now = _t.time()
-                    if now - bot._cool.get(msg.author.id, 0) < 15:
-                        await msg.reply("⏳ Kurz warten – max. ein Wunsch alle 15 Sekunden.")
-                        return
-                    bot._cool[msg.author.id] = now
-                    await msg.reply(f"🎵 Wird geladen: **{q[:80]}**")
-                    bot.on_wish(q, msg.author.display_name, msg.channel.id)
-                    return
-            if low in ("!np", "!song", "!jetzt"):
-                await msg.reply("🎧 Läuft gerade: **" + (bot.now_playing() or "nichts") + "**")
-            elif low in ("!hilfe", "!cleanvc"):
-                await msg.reply("**CleanVC** 🎵\n`!wunsch <Song oder Link>` – Song wünschen\n`!np` – was läuft gerade?")
+            a = msg.author
+            me = (bot.me or "").lower()
+            ctx = dict(uid=a.id, who=a.display_name, channel=msg.channel.id,
+                       roles=[r.name for r in getattr(a, "roles", []) or []],
+                       owner=bool(me) and me in (a.name.lower(), a.display_name.lower()),
+                       listeners=bot._listeners(msg.guild, me, a))
+            try:
+                reply = bot.brain.handle(msg.content, ctx)
+            except Exception:
+                _log.debug("Bot-Befehl fehlgeschlagen", exc_info=True)
+                reply = None
+            if reply:
+                await msg.reply(reply[:1900])
 
         @client.event
         async def on_voice_state_update(member, before, after):
@@ -641,7 +1267,7 @@ class WishBot:
 
         async def go():
             ch = c.get_channel(channel_id) or await c.fetch_channel(channel_id)
-            await ch.send(text)
+            await ch.send(text[:1900])
         try:
             import asyncio
             asyncio.run_coroutine_threadsafe(go(), loop)
@@ -658,3 +1284,123 @@ class WishBot:
             except Exception:
                 _log.debug("ignoriert", exc_info=True)
         self.thread = None
+
+
+# ───────────── Wunsch-Bot: Verbindung zur App (laeuft im Tk-Haupt-Thread) ─────────────
+def make_wishbot(app):
+    if getattr(app, "wishbot", None) is None:
+        app.wishbot = WishBot(lambda q, who, ch, wid: app.hotq.put(("wish", (q, who, ch, wid))),
+                              lambda who: app.hotq.put(("join", who)),
+                              lambda: app._now_title(),
+                              on_skip=lambda who: app.hotq.put(("next", None)))
+    b = app.wishbot
+    b.brain.settings = clean_wish_cfg(app.cfg.get("wish_cfg"))
+    b.me = app.join_owner.get()
+    return b
+
+
+def wish_received(app, arg):
+    """!wunsch kam an: Link aufloesen und ueber YouTube laden (Hintergrund)."""
+    q, who, ch, wid = (tuple(arg) + (0,))[:4]
+    app.status_txt.set(f"🙋 Wunsch von {who}: {q[:50]}")
+
+    def work(q=q):
+        qq = q
+        try:
+            if is_meta_link(q):
+                _name, tracks = resolve_music_link(q)
+                qq = tracks[0]
+        except Exception:
+            _log.debug("ignoriert", exc_info=True)
+        app._yt_jobs([(qq, f"wish:{ch}:{int(wid or 0)}:{who}")])
+    threading.Thread(target=work, daemon=True).start()
+
+
+def wish_done(app, path, title, target):
+    """Gewuenschter Song ist geladen -> in die Warteschlange. 'Laeuft jetzt' meldet wish_tick."""
+    parts = target.split(":", 3)
+    if len(parts) == 4 and parts[2].isdigit():
+        _, ch, wid, who = parts
+    else:                                   # altes Format wish:<kanal>:<wer>
+        _, ch, who = target.split(":", 2)
+        wid = "0"
+    b = getattr(app, "wishbot", None)
+    uid = b.brain.done(int(wid)) if b else None
+    meta = app.__dict__.setdefault("_wish_meta", {})
+    meta[path] = dict(ch=ch, who=who, uid=uid)
+    app._add([path], to_view=False)
+    app.queue_song(path)
+    app.status_txt.set(f"🙋 {who}: {title}")
+    if not app.player.playing:
+        app.next_track(False)
+        wish_tick(app)
+    elif b:
+        try:
+            b.send(int(ch), f"✔ **{title}** ist in der Warteschlange (Platz {len(app.upnext)})")
+        except ValueError:
+            pass
+
+
+def wish_tick(app):
+    """Regelmaessig: Warteschlange an den Bot geben und 'laeuft jetzt' fuer Wunsch-Songs melden."""
+    b = getattr(app, "wishbot", None)
+    if b is None:
+        return
+    meta = app.__dict__.setdefault("_wish_meta", {})
+    b.brain.queue = [(_song_name(p), meta.get(p, {}).get("uid"), meta.get(p, {}).get("who", ""))
+                     for p in list(app.upnext)[:50]]
+    if not (0 <= app.current < len(app.playlist)) or not app.player.playing:
+        return
+    cur = app.playlist[app.current]
+    m = meta.pop(cur, None)
+    if m and m.get("ch"):
+        try:
+            b.send(int(m["ch"]), bot_text(b.brain.settings.get("msg_np") or DEFAULT_NP_MSG, _song_name(cur), m["who"]))
+        except ValueError:
+            pass
+
+
+def wish_settings_ui(app, box):
+    """Zusatz-Einstellungen fuer den Wunsch-Bot (Skip, Rolle, Limit, eigene Texte)."""
+    import tkinter as tk
+    T = app.T
+    cfg = clean_wish_cfg(app.cfg.get("wish_cfg"))
+    v = dict(skip=tk.StringVar(master=box, value=cfg["skip"]), role=tk.StringVar(master=box, value=cfg["role"]),
+             max=tk.StringVar(master=box, value=str(cfg["max"])),
+             msg_wish=tk.StringVar(master=box, value=cfg["msg_wish"]), msg_np=tk.StringVar(master=box, value=cfg["msg_np"]))
+
+    def apply(*_a):
+        app.cfg["wish_cfg"] = clean_wish_cfg({k: x.get() for k, x in v.items()})
+        b = getattr(app, "wishbot", None)
+        if b is not None:
+            b.brain.settings = app.cfg["wish_cfg"]
+
+    def save(*_a):
+        apply()
+        app._save()
+
+    def entry(parent, var, width):
+        e = tk.Entry(parent, textvariable=var, width=width, bg=T["card"], fg=T["fg"], insertbackground=T["fg"],
+                     relief="flat", font=("Segoe UI", 10))
+        e.pack(side="left", ipady=5)
+        e.bind("<FocusOut>", save)
+        e.bind("<Return>", save)
+        return e
+
+    for x in v.values():
+        x.trace_add("write", apply)
+    r = app.setting_row(box, "Wer darf skippen?", "„Alle“: Mit !skip wird abgestimmt – 2 Stimmen oder die Hälfte der "
+                        "Leute in deinem Sprachkanal. Du selbst darfst immer skippen (dafür unten deinen "
+                        "Discord-Namen eintragen).")
+    app.seg(r, v["skip"], [("owner", "Nur ich"), ("all", "Alle")], cmd=save).pack()
+    r = app.setting_row(box, "Nur diese Rolle darf wünschen", "Name einer Discord-Rolle, z. B. DJ. Leer = alle dürfen.")
+    entry(r, v["role"], 16)
+    r = app.setting_row(box, "Max. Wünsche pro Person", "So viele Songs darf jemand gleichzeitig in der Warteschlange haben.")
+    sp = tk.Spinbox(r, from_=1, to=20, textvariable=v["max"], width=4, bg=T["card"], fg=T["fg"],
+                    buttonbackground=T["card"], relief="flat", font=("Segoe UI", 10), command=save)
+    sp.pack(ipady=4)
+    sp.bind("<FocusOut>", save)
+    r = app.setting_row(box, "Antwort bei Wunsch", "Eigener Text. {song} = Songname, {wer} = wer gewünscht hat.")
+    entry(r, v["msg_wish"], 30)
+    r = app.setting_row(box, "Text bei „läuft jetzt“", "Kommt im Discord, sobald ein gewünschter Song startet.")
+    entry(r, v["msg_np"], 30)

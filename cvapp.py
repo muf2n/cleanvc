@@ -1362,7 +1362,7 @@ class App(tk.Tk):
         sb.pack(side="left", fill="y")
         sb.pack_propagate(False)
         head = tk.Frame(sb, bg=T["side"])
-        head.pack(fill="x", padx=18, pady=(22, 20))
+        head.pack(fill="x", padx=18, pady=(18, 12))
         logo = tk.Canvas(head, width=40, height=40, bg=T["side"], highlightthickness=0)
         logo.create_oval(2, 2, 38, 38, fill=T["acc"], outline="")
         logo.create_text(20, 20, text="♪", fill=T["acc_fg"], font=(FONT, 15, "bold"))
@@ -1378,11 +1378,11 @@ class App(tk.Tk):
                          ("app", "🎧    App-Sound"), ("stats", "📊    Statistik"), ("settings", "⚙    Einstellungen")]:
             b = RButton(sb, txt, lambda k=key: self.show(k), T, kind="ghost", fill_x=True, anchor="w", font_size=10,
                         fg=T["muted"])
-            b.h = 40
-            b.configure(height=40)
-            b.pack(fill="x", padx=12, pady=1)
+            b.h = 36
+            b.configure(height=36)
+            b.pack(fill="x", padx=12, pady=0)
             self.nav[key] = b
-        tk.Frame(sb, bg=_mix(T["side"], T["fg"], 0.08), height=1).pack(fill="x", padx=20, pady=16)
+        tk.Frame(sb, bg=_mix(T["side"], T["fg"], 0.08), height=1).pack(fill="x", padx=20, pady=10)
         self.lbl(sb, "ICH SPIELE GERADE AUF", 7, bold=True, muted=True, bg=T["side"]).pack(anchor="w", padx=22)
         tg = RoundBox.make(sb, T["panel"], radius=14, pad=4)
         tg.pack(fill="x", padx=14, pady=(8, 4))
@@ -1431,16 +1431,17 @@ class App(tk.Tk):
         bar.pack_propagate(False)
         self.pb_bar, self._pb_bg = bar, T["side"]
         tk.Frame(root, bg=T["card"], height=1).pack(side="bottom", fill="x")
-        left = tk.Frame(bar, bg=T["side"], width=330)
+        left = tk.Frame(bar, bg=T["side"], width=400)
         left.pack(side="left", fill="y", padx=(16, 0))
         left.pack_propagate(False)
         self.pb_cover = tk.Label(left, bg=T["side"])
         self.pb_cover.pack(side="left", pady=14)
-        ex = tk.Frame(left, bg=T["side"])
-        ex.pack(side="right", padx=(0, 6))
+        tx = tk.Frame(left, bg=T["side"])
+        tx.pack(side="left", fill="x", expand=True, padx=12)
+        ex = tk.Frame(tx, bg=T["side"])           # Knoepfe unter dem Titel -> Titel bekommt die ganze Breite
         for txt, cb in [("⋮", self._current_menu), ("≡", self._queue_menu), ("✨", self._fx_menu), ("⏾", self._sleep_menu),
                         ("⧉", lambda e: self.toggle_mini())]:
-            b = tk.Label(ex, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 15, "bold"), padx=6, cursor="hand2")
+            b = tk.Label(ex, text=txt, bg=T["side"], fg=T["muted"], font=(FONT, 13, "bold"), padx=5, cursor="hand2")
             b.pack(side="left")
             b.bind("<Button-1>", lambda e, c=cb: c(e))
             b.bind("<Enter>", lambda e, w=b: w.config(fg=T["fg"]))
@@ -1454,12 +1455,11 @@ class App(tk.Tk):
                 self.fx_btn = b
                 if self.player.fx.mode != "normal":
                     b.config(fg=T["acc"])
-        tx = tk.Frame(left, bg=T["side"])
-        tx.pack(side="left", fill="x", expand=True, padx=12)
         self.pb_title = self.lbl(tx, "Nichts ausgewählt", 10, bold=True, bg=T["side"])
-        self.pb_title.pack(anchor="w", pady=(22, 0))
+        self.pb_title.pack(anchor="w", pady=(12, 0))
         self.pb_sub = self.lbl(tx, "", 8, muted=True, bg=T["side"], textvariable=self.status_txt)
         self.pb_sub.pack(anchor="w")
+        ex.pack(anchor="w", pady=(2, 0))
         right = tk.Frame(bar, bg=T["side"])
         right.pack(side="right", fill="y", padx=16)
         rt = tk.Frame(right, bg=T["side"])

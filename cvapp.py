@@ -795,6 +795,7 @@ class App(tk.Tk):
         self.mic_gate.set(mp.get("gate", 0))
         self.mic_ns.set(mp.get("ns", True))
         self.mic_ns_amt.set(mp.get("ns_amt", 60))
+        self.mic_profiles = {n: v for n, v in c.get("mic_profiles", {}).items() if isinstance(v, dict)}
         self._apply_mic()
         self.engine.hear_beep = self.hear_beep.get()
         self.shuffle.set(c.get("shuffle", False))
@@ -899,7 +900,8 @@ class App(tk.Tk):
                    auto_censor=self.auto_censor.get(), playlists=self.playlists, view=self.view,
                    mic_proc=dict(hpf=self.mic_hpf.get(), auto=self.mic_auto.get(), bass=self.mic_bass.get(),
                                  treble=self.mic_treble.get(), gate=self.mic_gate.get(),
-                                 ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()))
+                                 ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()),
+                   mic_profiles=getattr(self, "mic_profiles", {}))
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=1)
@@ -2955,6 +2957,9 @@ class App(tk.Tk):
         T = self.T
         self.header(page, "Mikrofon", "Stell dein Mikro so ein, wie es bei deinen Freunden ankommen soll. "
                                       "Mit „Mich selbst hören“ hörst du live, wie du klingst.", "🎙")
+        area, page = self.scroll_area(page)
+        area.pack(fill="both", expand=True)
+        self._mic_studio_card(page)
         top = self.card(page, None)
         top.pack(fill="x")
         r = tk.Frame(top, bg=T["panel"])
@@ -2966,7 +2971,9 @@ class App(tk.Tk):
         self.lbl(top, "PEGEL  (grün = gut · gelb = laut · rot = zu laut)", 8, bold=True, muted=True,
                  bg=T["panel"]).pack(anchor="w")
         self.mic_meter = tk.Canvas(top, height=16, bg=T["card"], highlightthickness=0)
-        self.mic_meter.pack(fill="x", pady=(4, 8))
+        self.mic_meter.pack(fill="x", pady=(4, 0))
+        self.mic_clip_lbl = self.lbl(top, "", 8, bold=True, bg=T["panel"], fg=RED)
+        self.mic_clip_lbl.pack(anchor="w", pady=(2, 6))
         r2 = tk.Frame(top, bg=T["panel"])
         r2.pack(fill="x")
         self.toggle(r2, "🎙 Mikro an  (F8)", self.mic_on, lambda: setattr(self.engine, "mic_on", self.mic_on.get())).pack(side="left")
@@ -3008,6 +3015,299 @@ class App(tk.Tk):
         self.vol_mic.set(100)
         self.engine.mic_gain = 1.5
         self._apply_mic()
+
+    # ───────────── Mikrofon-Studio: Testaufnahme, Mikro-Profile, Übersteuerungs-Warnung ─────────────
+    # (Schluessel im Profil, App-Variable, Werkseinstellung)
+    MIC_PROFILE_KEYS = (("bass", "mic_bass", 0.0), ("treble", "mic_treble", 0.0), ("gate", "mic_gate", 0.0),
+                        ("ns", "mic_ns", True), ("ns_amt", "mic_ns_amt", 60.0), ("hpf", "mic_hpf", True),
+                        ("auto", "mic_auto", False), ("vol", "vol_mic", 100.0), ("duck", "duck", True),
+                        ("duck_lvl", "vol_duck", 35.0))
+    MIC_PROFILE_DEFAULT = "Normal"
+    MIC_REC_SECONDS = 5
+
+    def _mic_profile_collect(self):
+        """Aktuelle Mikro-Einstellungen als Profil (dict)."""
+        out = {}
+        for key, attr, dflt in self.MIC_PROFILE_KEYS:
+            v = getattr(self, attr).get()
+            out[key] = bool(v) if isinstance(dflt, bool) else float(v)
+        return out
+
+    def _mic_profile_names(self):
+        store = getattr(self, "mic_profiles", {})
+        return [self.MIC_PROFILE_DEFAULT] + sorted((n for n in store if n != self.MIC_PROFILE_DEFAULT), key=str.lower)
+
+    def _mic_profile_get(self, name):
+        base = {k: d for k, _, d in self.MIC_PROFILE_KEYS}
+        if name != self.MIC_PROFILE_DEFAULT:
+            base.update(getattr(self, "mic_profiles", {}).get(name, {}))
+        return base
+
+    def _mic_profile_save(self, name, data=None):
+        name = (name or "").strip()
+        if not name or name == self.MIC_PROFILE_DEFAULT:
+            return False
+        if not hasattr(self, "mic_profiles"):
+            self.mic_profiles = {}
+        self.mic_profiles[name] = dict(data or self._mic_profile_collect())
+        self._save_later()
+        return True
+
+    def _mic_profile_delete(self, name):
+        if name == self.MIC_PROFILE_DEFAULT or name not in getattr(self, "mic_profiles", {}):
+            return False
+        del self.mic_profiles[name]
+        self._save_later()
+        return True
+
+    def _mic_profile_load(self, name):
+        """Alle Mikro-Regler auf das Profil setzen und sofort anwenden."""
+        if name != self.MIC_PROFILE_DEFAULT and name not in getattr(self, "mic_profiles", {}):
+            return False
+        pr = self._mic_profile_get(name)
+        for key, attr, dflt in self.MIC_PROFILE_KEYS:
+            v = pr.get(key, dflt)
+            try:
+                getattr(self, attr).set(bool(v) if isinstance(dflt, bool) else float(v))
+            except (TypeError, ValueError):
+                getattr(self, attr).set(dflt)
+        self._apply_mic()
+        self.engine.mic_gain = self.vol_mic.get() / 100 * 1.5
+        self.engine.duck = bool(self.duck.get())
+        self.engine.duck_level = self.vol_duck.get() / 100
+        self._save_later()
+        return True
+
+    def _mic_profile_info(self, pr):
+        parts = [f"Lautstärke {int(pr.get('vol', 100))}%"]
+        parts.append(f"Rauschfilter {int(pr.get('ns_amt', 60))}%" if pr.get("ns", True) else "Rauschfilter aus")
+        if pr.get("gate", 0) > 0.5:
+            parts.append(f"Sperre {int(pr['gate'])}%")
+        for k, n in (("bass", "Bass"), ("treble", "Höhen")):
+            if abs(pr.get(k, 0)) >= 0.5:
+                parts.append(f"{n} {pr[k]:+.0f} dB")
+        if pr.get("auto"):
+            parts.append("Auto-Lautst.")
+        return " · ".join(parts)
+
+    def _mic_studio_card(self, page):
+        T = self.T
+        if not hasattr(self, "mic_rec_view"):
+            self.mic_rec_view = tk.StringVar(value="after")
+            self._mic_rec = None            # (roh, fertig) – nur im Speicher
+            self._mic_rec_busy = False
+        c = self.card(page, "🎙  Mikrofon-Studio")
+        c.pack(fill="x", pady=(0, 12))
+        cols = tk.Frame(c, bg=T["panel"])
+        cols.pack(fill="x")
+        L = tk.Frame(cols, bg=T["panel"])
+        L.pack(side="left", fill="both", expand=True, padx=(0, 14))
+        R = tk.Frame(cols, bg=T["panel"])
+        R.pack(side="left", fill="both", expand=True)
+        # Testaufnahme
+        self.lbl(L, "TESTAUFNAHME – SO KLINGST DU", 8, bold=True, muted=True, bg=T["panel"]).pack(anchor="w")
+        row = tk.Frame(L, bg=T["panel"])
+        row.pack(fill="x", pady=(6, 6))
+        self.mic_rec_btn = self.btn(row, f"⏺  {self.MIC_REC_SECONDS} Sekunden aufnehmen", self._mic_rec_start,
+                                    accent=True, small=True)
+        self.mic_rec_btn.pack(side="left")
+        self.mic_play_btn = self.btn(row, "▶ Anhören", self._mic_rec_play, small=True, width=11)
+        self.mic_play_btn.pack(side="right")
+        self.seg(row, self.mic_rec_view, [("before", "Vorher"), ("after", "Nachher")],
+                 cmd=self._mic_rec_view_changed).pack(side="right", padx=8)
+        self.mic_wave = tk.Canvas(L, height=64, bg=T["card"], highlightthickness=0)
+        self.mic_wave.pack(fill="x")
+        self.mic_wave.bind("<Configure>", lambda e: self._mic_wave_draw())
+        self.mic_rec_lbl = self.lbl(L, "", 8, muted=True, bg=T["panel"], wraplength=420, justify="left")
+        self.mic_rec_lbl.pack(anchor="w", pady=(4, 0))
+        self.lbl(L, "Vorher = direkt vom Mikro · Nachher = so hören dich die anderen. Wiedergabe nur auf deinem "
+                    "Kopfhörer, nie im Voice-Chat.\nStartet nur auf Klick, bleibt auf deinem PC, wird nicht gespeichert.",
+                 8, muted=True, bg=T["panel"], wraplength=420, justify="left").pack(anchor="w", pady=(2, 0))
+        # Mikro-Profile
+        self.lbl(R, "MIKRO-PROFILE", 8, bold=True, muted=True, bg=T["panel"]).pack(anchor="w")
+        self.mic_prof_lb = tk.Listbox(R, height=5, bg=T["card"], fg=T["fg"], selectbackground=T["acc"],
+                                      selectforeground=T["acc_fg"], highlightthickness=0, bd=0, activestyle="none",
+                                      font=(FONT, 9), exportselection=False)
+        self.mic_prof_lb.pack(fill="both", expand=True, pady=(6, 6))
+        self.mic_prof_lb.bind("<Double-Button-1>", lambda e: self._mic_profile_ui_load())
+        brow = tk.Frame(R, bg=T["panel"])
+        brow.pack(fill="x")
+        self.btn(brow, "Laden", self._mic_profile_ui_load, small=True).pack(side="left")
+        self.btn(brow, "Löschen", self._mic_profile_ui_delete, small=True).pack(side="left", padx=6)
+        self.btn(brow, "+ Profil aus aktuellen Einstellungen", self._mic_profile_ui_new, small=True).pack(side="right")
+        self.mic_prof_lbl = self.lbl(R, "„Normal“ = Werkseinstellungen, ist immer da.", 8, muted=True, bg=T["panel"])
+        self.mic_prof_lbl.pack(anchor="w", pady=(4, 0))
+        self._mic_profiles_refresh()
+        self._mic_rec_text()
+
+    # Profile (Oberflaeche)
+    def _mic_profiles_refresh(self, select=None):
+        lb = getattr(self, "mic_prof_lb", None)
+        if lb is None or not lb.winfo_exists():
+            return
+        names = self._mic_profile_names()
+        self._mic_prof_rows = names
+        lb.delete(0, "end")
+        for n in names:
+            lb.insert("end", f"  {n}   –   {self._mic_profile_info(self._mic_profile_get(n))}")
+        if select in names:
+            lb.selection_set(names.index(select))
+            lb.see(names.index(select))
+
+    def _mic_profile_selected(self):
+        lb = getattr(self, "mic_prof_lb", None)
+        sel = lb.curselection() if lb is not None else ()
+        rows = getattr(self, "_mic_prof_rows", [])
+        return rows[sel[0]] if sel and sel[0] < len(rows) else None
+
+    def _mic_profile_msg(self, text, col=None):
+        if getattr(self, "mic_prof_lbl", None) is not None and self.mic_prof_lbl.winfo_exists():
+            self.mic_prof_lbl.config(text=text, fg=col or self.T["muted"])
+
+    def _mic_profile_ui_load(self):
+        n = self._mic_profile_selected()
+        if not n:
+            return self._mic_profile_msg("Wähle zuerst ein Profil in der Liste aus.", ORANGE)
+        self._mic_profile_load(n)
+        self._mic_profile_msg(f"✔ Profil „{n}“ geladen.", GREEN)
+
+    def _mic_profile_ui_delete(self):
+        n = self._mic_profile_selected()
+        if not n:
+            return self._mic_profile_msg("Wähle zuerst ein Profil in der Liste aus.", ORANGE)
+        if n == self.MIC_PROFILE_DEFAULT:
+            return self._mic_profile_msg("„Normal“ kann man nicht löschen.", ORANGE)
+        if not messagebox.askyesno(APP, f"Profil „{n}“ löschen?", parent=self):
+            return
+        self._mic_profile_delete(n)
+        self._mic_profiles_refresh()
+        self._mic_profile_msg(f"Profil „{n}“ gelöscht.")
+
+    def _mic_profile_ui_new(self):
+        n = simpledialog.askstring(APP, "Name für das neue Mikro-Profil (z. B. „Nachts leise“):", parent=self)
+        n = (n or "").strip()[:40]
+        if not n:
+            return
+        if n == self.MIC_PROFILE_DEFAULT:
+            return self._mic_profile_msg("„Normal“ ist schon vergeben – nimm einen anderen Namen.", ORANGE)
+        if n in getattr(self, "mic_profiles", {}) and not messagebox.askyesno(
+                APP, f"Profil „{n}“ gibt es schon. Überschreiben?", parent=self):
+            return
+        self._mic_profile_save(n)
+        self._mic_profiles_refresh(select=n)
+        self._mic_profile_msg(f"✔ Profil „{n}“ gespeichert.", GREEN)
+
+    # Testaufnahme
+    def _mic_rec_text(self, text=None, col=None):
+        lb = getattr(self, "mic_rec_lbl", None)
+        if lb is None or not lb.winfo_exists():
+            return
+        if text is None:
+            text = ("Aufnahme fertig – wähle Vorher oder Nachher und drück „Anhören“." if self._mic_rec
+                    else "Noch keine Aufnahme. Klick auf Aufnehmen und sprich ein paar Sätze.")
+        lb.config(text=text, fg=col or self.T["muted"])
+
+    def _mic_rec_start(self):
+        if self._mic_rec_busy:
+            return
+        if not self.engine.running:
+            return self._mic_rec_text("Die Verbindung ist aus – starte sie zuerst, dann klappt die Aufnahme.", ORANGE)
+        self.engine.preview.stop_key("mic_test")
+        self._mic_rec = None
+        self._mic_rec_busy = True
+        self.engine.rec_start(self.MIC_REC_SECONDS)
+        self.mic_rec_btn.config(text="⏺  Nimmt auf … sprich jetzt!")
+        self._mic_rec_text("🔴 Aufnahme läuft – sprich ganz normal, wie im Spiel.", RED)
+
+    def _mic_rec_finish(self):
+        raw, proc = self.engine.rec_result()
+        self.engine.rec_stop()
+        self._mic_rec_busy = False
+        self._mic_rec = (raw.copy(), proc.copy()) if raw is not None and len(raw) else None
+        self.engine.rec_raw = self.engine.rec_proc = None     # Speicher sofort freigeben
+        self.engine.rec_pos = self.engine.rec_len = 0
+        if self.mic_rec_btn.winfo_exists():
+            self.mic_rec_btn.config(text=f"⏺  {self.MIC_REC_SECONDS} Sekunden aufnehmen")
+        self._mic_rec_text()
+        self._mic_wave_draw()
+
+    def _mic_rec_data(self):
+        if not self._mic_rec:
+            return None
+        return self._mic_rec[0 if self.mic_rec_view.get() == "before" else 1]
+
+    def _mic_rec_view_changed(self):
+        self._mic_wave_draw()
+        if self.engine.preview.is_playing("mic_test"):
+            self._mic_rec_play(restart=True)
+
+    def _mic_rec_play(self, restart=False):
+        pv = self.engine.preview
+        if pv.is_playing("mic_test") and not restart:
+            pv.stop_key("mic_test")
+            return
+        data = self._mic_rec_data()
+        if data is None or not len(data):
+            return self._mic_rec_text("Erst aufnehmen, dann anhören.", ORANGE)
+        if self.mon_var.get() in ("", "(aus)") or not self.engine.running:
+            return self._mic_rec_text("Kein Kopfhörer-Ausgang aktiv – wähle unter Einstellungen aus, wo du hörst.", ORANGE)
+        pv.play_array(np.clip(data, -1, 1), key="mic_test")     # nur Kopfhoerer (Preview), nie ins Kabel
+        self._mic_rec_text("▶ " + ("Vorher – direkt vom Mikro" if self.mic_rec_view.get() == "before"
+                                   else "Nachher – so hören dich die anderen"))
+
+    def _mic_wave_draw(self, live=None):
+        cv = getattr(self, "mic_wave", None)
+        if cv is None or not cv.winfo_exists():
+            return
+        T = self.T
+        cv.delete("all")
+        w, h = max(cv.winfo_width(), 10), max(cv.winfo_height(), 10)
+        total = int(self.MIC_REC_SECONDS * SR)
+        data = live if live is not None else self._mic_rec_data()
+        if data is None:
+            cv.create_text(w / 2, h / 2, text="Hier erscheint deine Aufnahme", fill=T["muted"], font=(FONT, 9))
+            return
+        nb = max(1, (w - 8) // 4)
+        step = max(1, total // nb)
+        mid = h / 2
+        for i in range(nb):
+            seg = data[i * step:(i + 1) * step]
+            x = 4 + i * 4
+            if not len(seg):
+                cv.create_line(x, mid, x + 2, mid, fill=T["hover"])
+                continue
+            pk = float(np.max(np.abs(seg)))
+            bh = max(1.0, min(1.0, np.sqrt(pk)) * (h / 2 - 4))
+            col = RED if pk > 0.99 else T["acc"]
+            cv.create_rectangle(x, mid - bh, x + 2, mid + bh, fill=col, width=0)
+
+    def _mic_studio_tick(self):
+        """Aus der Poll-Schleife (Haupt-Thread): Aufnahme-Fortschritt, Anhören-Knopf, Uebersteuerung."""
+        mp = self.engine.mic_proc
+        now = time.time()
+        if getattr(self, "_mic_clip_seen", None) is None:
+            self._mic_clip_seen = mp.clips
+        if mp.clips != self._mic_clip_seen:
+            self._mic_clip_seen = mp.clips
+            self._mic_clip_until = now + 1.5
+        lb = getattr(self, "mic_clip_lbl", None)
+        if lb is not None and lb.winfo_exists():
+            txt = "⚠ Übersteuert – Mikro leiser stellen" if now < getattr(self, "_mic_clip_until", 0) else ""
+            if lb.cget("text") != txt:
+                lb.config(text=txt)
+        if getattr(self, "_mic_rec_busy", False):
+            if self.engine.rec_on and self.engine.running:
+                self._mic_tick_n = getattr(self, "_mic_tick_n", 0) + 1
+                if self._mic_tick_n % 3 == 0:
+                    raw, _ = self.engine.rec_result()
+                    self._mic_wave_draw(live=raw)
+            else:
+                self._mic_rec_finish()
+        pb = getattr(self, "mic_play_btn", None)
+        if pb is not None and pb.winfo_exists():
+            txt = "■ Stopp" if self.engine.preview.is_playing("mic_test") else "▶ Anhören"
+            if pb._text != txt:
+                pb.config(text=txt)
 
     def _restart_engine(self):
         if self.engine.running:
@@ -5091,6 +5391,7 @@ class App(tk.Tk):
                 mm.create_rectangle(0, 0, int(w * lv), 16, fill=GREEN if lv < 0.6 else (ORANGE if lv < 0.85 else RED), width=0)
                 for f in (0.6, 0.85):
                     mm.create_line(int(w * f), 0, int(w * f), 16, fill=T["panel"])
+                self._mic_studio_tick()
         except tk.TclError:
             pass
         self.after(60, self._poll)

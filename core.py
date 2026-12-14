@@ -940,6 +940,17 @@ class SfxPlayer:
         with self.lock:
             self.active.clear()
 
+    def play_array(self, data, key="array", exclusive=True):
+        """Fertige Samples abspielen (Mono oder Stereo, schon in SR) – z. B. die Mikro-Testaufnahme."""
+        data = np.asarray(data, np.float32)
+        if data.ndim == 1:
+            data = np.repeat(data[:, None], 2, axis=1)
+        data = np.ascontiguousarray(data[:, :2])
+        with self.lock:
+            if exclusive:
+                self.active.clear()
+            self.active.append([key, data, 0, False])
+
     def render(self, n):
         out = np.zeros((n, 2), np.float32)
         with self.lock:
@@ -1396,6 +1407,7 @@ class MicProcessor:
         self.ns = NoiseSuppressor()
         self.level = 0.0         # Pegel nach der Bearbeitung (fuer die Anzeige)
         self.raw_level = 0.0
+        self.clips = 0           # Zaehler: wie oft das Mikro (inkl. Lautstaerke-Regler) uebersteuert hat
 
     def _eqf(self, kind, f0, db, x):
         key = (kind, round(db, 1))
@@ -1409,7 +1421,10 @@ class MicProcessor:
         return y
 
     def process(self, x):
-        self.raw_level = max(self.raw_level * 0.85, float(np.max(np.abs(x))) if len(x) else 0)
+        pk = float(np.max(np.abs(x))) if len(x) else 0.0
+        if pk > 0.99:
+            self.clips += 1          # Uebersteuerung (fuer die Warnung in der Pegelanzeige)
+        self.raw_level = max(self.raw_level * 0.85, pk)
         if self.hpf:
             x, self._hz = signal.lfilter(self._hb, self._ha, x, zi=self._hz)
         x = self.ns.process(x)
@@ -1480,6 +1495,9 @@ class Engine:
         self.levels = {"mic": 0.0, "music": 0.0, "sfx": 0.0, "app": 0.0, "dc": 0.0, "out": 0.0}
         self.mute = {"mic": False, "music": False, "sfx": False, "app": False, "dc": False}
         self.clips = 0                # wie oft die Summe vor dem Limiter ueber 1.0 lag (Bloecke)
+        self.rec_on = False           # Mikro-Testaufnahme (nur im Speicher, nur auf Klick)
+        self.rec_raw = self.rec_proc = None
+        self.rec_pos = self.rec_len = 0
         self.streams = []
         self.out_ch = 2
         self.mon_ch = 2
@@ -1537,6 +1555,8 @@ class Engine:
                 v[:] = 0
             v = self.mic_proc.process(v.astype(np.float32))
             v = self.fx.process(v)
+            if self.rec_on:
+                self._rec_write(raw, v)
             if self.mic_lc.enabled:
                 # Live-Zensur fuers eigene Mikro: Stimme kurz verzoegern, Schimpfwoerter ueberpiepen
                 self.mic_lc.write(np.repeat(v[:, None], 2, axis=1))
@@ -1615,6 +1635,38 @@ class Engine:
             self.mon_ring.write(np.clip(mon * self.mon_vol, -1, 1) + self.preview.render(frames))
         except Exception:
             outdata.fill(0)
+
+    # ── Mikro-Testaufnahme: roh (direkt vom Mikro) + fertig (nach Bearbeitung & Effekt) ──
+    def rec_start(self, seconds=5.0):
+        """Startet die Testaufnahme. Puffer werden HIER angelegt, im Audio-Callback wird nur kopiert."""
+        self.rec_on = False
+        n = max(1, int(seconds * SR))
+        self.rec_raw = np.zeros(n, np.float32)
+        self.rec_proc = np.zeros(n, np.float32)
+        self.rec_len, self.rec_pos = n, 0
+        self.rec_on = True
+
+    def rec_stop(self):
+        self.rec_on = False
+
+    @property
+    def rec_progress(self):
+        return self.rec_pos / self.rec_len if self.rec_len else 0.0
+
+    def rec_result(self):
+        """(roh, fertig) – nur der bereits aufgenommene Teil."""
+        if self.rec_raw is None:
+            return None, None
+        return self.rec_raw[:self.rec_pos], self.rec_proc[:self.rec_pos]
+
+    def _rec_write(self, raw, proc):
+        p, n = self.rec_pos, min(len(raw), len(proc), self.rec_len - self.rec_pos)
+        if n > 0:
+            self.rec_raw[p:p + n] = raw[:n]
+            self.rec_proc[p:p + n] = proc[:n]
+            self.rec_pos = p + n
+        if self.rec_pos >= self.rec_len:
+            self.rec_on = False
 
     def _mon_cb(self, outdata, frames, t, status):
         d = self.mon_ring.read(frames, int(SR * 0.1))

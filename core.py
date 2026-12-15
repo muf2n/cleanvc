@@ -417,12 +417,65 @@ def yt_to_mp3(url, progress):
     return dst, title
 
 
-BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS + [w for ws in LANG_WORDS.values() for w in ws]) + r")", re.I)
+# Grosse Schimpfwort-Listen pro Sprache (badwords.json neben dieser Datei). Fehlt die Datei, gelten die Listen oben.
+# Format: {code: {"language": Name, "words": [Muster], "nospace": [Muster], "hot": [Woerter]}}
+HOT_BY_LANG = {}        # Whisper-Sprachcode -> Woerter, auf die die Spracherkennung besonders achten soll
+_WHISPER_CODE = {"nb": ("no", "nn"), "fil": ("tl",), "hr": ("hr", "sr", "bs"), "ms": ("ms",), "id": ("id",)}
+
+
+def _load_badwords():
+    words, nospace, names = [], [], []
+    try:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "badwords.json")
+        if not os.path.exists(p):
+            return words, nospace, names
+        with open(p, encoding="utf-8") as fh:
+            data = json.load(fh)
+        for code, d in (data.items() if isinstance(data, dict) else ()):
+            if not isinstance(d, dict):
+                continue
+            ok_w, ok_n = [], []
+            for src, dst in ((d.get("words"), ok_w), (d.get("nospace"), ok_n)):
+                for x in src if isinstance(src, list) else ():
+                    try:
+                        if isinstance(x, str) and x:
+                            re.compile(x)
+                            dst.append(x)
+                    except re.error:
+                        _log.debug("badwords: ungueltiges Muster %r", x)
+            words += ok_w
+            nospace += ok_n
+            if ok_w or ok_n:
+                names.append(str(d.get("language") or code))
+            hot = [h for h in (d.get("hot") or []) if isinstance(h, str) and h and " " not in h][:40]
+            for wc in _WHISPER_CODE.get(code, (code,)):
+                HOT_BY_LANG.setdefault(wc, [])
+                HOT_BY_LANG[wc] += [h for h in hot if h not in HOT_BY_LANG[wc]]
+    except Exception:
+        _log.warning("badwords.json konnte nicht geladen werden", exc_info=True)
+        return [], [], []
+    return words, nospace, names
+
+
+_EXTRA_WORDS, _EXTRA_NOSPACE, _EXTRA_NAMES = _load_badwords()
+BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS + [w for ws in LANG_WORDS.values() for w in ws] + _EXTRA_WORDS) + r")",
+                    re.I)
 # kurze Woerter, die MIT Akzent etwas Harmloses heissen (vietn. „cụm“, „tít“, „hòe“, türk. „küt“) -> nicht gefaltet pruefen
 _NOFOLD = frozenset(("cum", "tit", "tits", "hoe", "hoes", "sex", "lean", "dick", "dicks", "cock", "cocks", "kut"))
-NOSPACE_RE = re.compile(r"(?:" + "|".join(w for ws in NOSPACE_WORDS.values() for w in ws) + r")")
+NOSPACE_RE = re.compile(r"(?:" + "|".join([w for ws in NOSPACE_WORDS.values() for w in ws] + _EXTRA_NOSPACE) + r")")
 FILTER_LANGUAGES = ("Englisch", "Deutsch", "Türkisch") + tuple(k for k in LANG_WORDS if "(" not in k and k != "Türkisch") \
     + tuple(NOSPACE_WORDS)
+if _EXTRA_NAMES:
+    FILTER_LANGUAGES = tuple(dict.fromkeys(list(FILTER_LANGUAGES) + _EXTRA_NAMES))
+
+
+def hot_for(lang, extra=(), limit=40):
+    """Woerter fuer die Spracherkennung: eigene/aus dem Songtext zuerst, dann die der erkannten Sprache."""
+    out = []
+    for w in list(extra) + list(HOT_BY_LANG.get(lang or "", ())):
+        if w and w not in out:
+            out.append(w)
+    return out[:limit]
 
 # ── Roblox-Regeln (Community Standards): zusaetzlich zu Schimpfwoertern ──
 # Einzelne Woerter
@@ -1026,7 +1079,8 @@ class LiveCensor(_ReportMixin):
 
     def hot_words(self):
         """Woerter, auf die die Spracherkennung besonders achten soll (inkl. eigener Woerter)."""
-        return " ".join(list(self.HOT) + [w for w in CUSTOM_WORDS if " " not in w][:20])
+        lang_hot = HOT_BY_LANG.get(getattr(self, "lang", "") or "", [])[:15]
+        return " ".join(list(self.HOT) + lang_hot + [w for w in CUSTOM_WORDS if " " not in w][:20])
 
     def pick_hits(self, words, start_abs=0):
         """Erkannte Woerter -> [(start, ende, wort, sicherheit)], die gepiept werden muessen.
@@ -1096,13 +1150,16 @@ class LiveCensor(_ReportMixin):
                               hotwords=self.hot_words(), vad_filter=self.vad,
                               vad_parameters=dict(min_silence_duration_ms=150, speech_pad_ms=150))
                     try:
-                        segs, _ = model.transcribe(m16, **kw)
+                        segs, info = model.transcribe(m16, **kw)
                         words = [w for sg in segs for w in (sg.words or [])]
                     except TypeError:          # aeltere faster-whisper-Version
                         for k in ("max_new_tokens", "hotwords", "vad_parameters"):
                             kw.pop(k, None)
-                        segs, _ = model.transcribe(m16, **kw)
+                        segs, info = model.transcribe(m16, **kw)
                         words = [w for sg in segs for w in (sg.words or [])]
+                    # zuletzt sicher erkannte Sprache merken -> deren Schimpfwoerter bevorzugt hoeren
+                    if words and getattr(info, "language_probability", 0) >= 0.8:
+                        self.lang = info.language
                 except Exception as e:
                     self.status = f"Fehler: {e}"
                     continue
@@ -3111,7 +3168,9 @@ def get_lyrics(path):
 
 
 def cached_words(path):
-    f = _lyr_file(path, "asr")
+    f = _lyr_file(path, "asr2")
+    if not os.path.exists(f):
+        f = _lyr_file(path, "asr")     # aeltere Version
     if os.path.exists(f):
         try:
             with open(f, encoding="utf-8") as fh:
@@ -3124,7 +3183,7 @@ def cached_words(path):
 def transcribe_words(path, progress, hot=(), lang=None):
     """Spracherkennung mit Wort-Zeitstempeln: [{"s":start, "e":ende, "w":wort}] (zwischengespeichert).
     lang="en" erzwingt Englisch (fuer englische Woerter in z. B. koreanischen Songs)."""
-    cfile = _lyr_file(path, "asr" if not lang else "asr_" + lang)
+    cfile = _lyr_file(path, "asr2" if not lang else "asr2_" + lang)
     if os.path.exists(cfile):
         try:
             with open(cfile, encoding="utf-8") as fh:
@@ -3134,16 +3193,32 @@ def transcribe_words(path, progress, hot=(), lang=None):
     model = _whisper_model(progress)
     progress("🎤 Erkenne Songtext …" if not lang else "🎤 Zweiter Durchgang (Englisch) …")
     kw = dict(word_timestamps=True, vad_filter=False, beam_size=5)
-    if lang:
-        kw["language"] = lang
-    if hot:
-        kw["hotwords"] = " ".join(hot)
     raw, sr = sf.read(path, dtype="float32", always_2d=True)
     mono = raw.mean(axis=1)
     if sr != 16000:
         g = np.gcd(sr, 16000)
         mono = signal.resample_poly(mono, 16000 // g, sr // g).astype(np.float32)
-    segments, info = model.transcribe(np.ascontiguousarray(mono, np.float32), **kw)
+    mono = np.ascontiguousarray(mono, np.float32)
+    first = not lang
+    if not lang:
+        # Sprache zuerst erkennen (an mehreren Stellen), dann gezielt auf die Schimpfwoerter DIESER Sprache achten
+        try:
+            try:
+                det, prob, _ = model.detect_language(mono, language_detection_segments=3)
+            except TypeError:
+                det, prob, _ = model.detect_language(mono)
+            if det and prob >= 0.5:
+                lang = det
+        except Exception:
+            _log.debug("Spracherkennung (Sprache) fehlgeschlagen", exc_info=True)
+    if lang:
+        kw["language"] = lang
+    hot = hot_for(lang, hot)
+    if hot:
+        kw["hotwords"] = " ".join(hot)
+    if first:
+        _set_song_lang(path, lang)
+    segments, info = model.transcribe(mono, **kw)
     words = []
     dur = info.duration or 1
     for seg in segments:
@@ -3153,6 +3228,24 @@ def transcribe_words(path, progress, hot=(), lang=None):
     with open(cfile, "w", encoding="utf-8") as fh:
         json.dump(words, fh, ensure_ascii=False)
     return words
+
+
+def _set_song_lang(path, lang):
+    try:
+        if lang:
+            with open(_lyr_file(path, "lang"), "w", encoding="utf-8") as fh:
+                fh.write(lang)
+    except Exception:
+        _log.debug("ignoriert", exc_info=True)
+
+
+def song_language(path):
+    """Von der Spracherkennung erkannte Sprache eines Songs (z. B. "ja") oder ""."""
+    try:
+        with open(_lyr_file(path, "lang"), encoding="utf-8") as fh:
+            return fh.read().strip()[:8]
+    except Exception:
+        return ""
 
 
 def _norm(w):
@@ -3202,18 +3295,20 @@ def find_bad_words(path, progress, lyrics_hint=""):
     hot = sorted(w for w in set().union(*lyric_bad_words(lyrics_hint or "")) if " " not in w)
     hits = []
     tw = list(transcribe_words(path, progress, hot))
-    hit = bad_word_indices([w["w"] for w in tw])
-    if not hit and hot:
-        # Songtext hat verbotene Woerter, Erkennung hat keine gehoert (z. B. koreanischer Song mit
-        # englischen Stellen) -> nochmal gezielt auf Englisch abhoeren
+    passes = [tw]
+    lang = song_language(path)
+    if hot and lang != "en" and (lang or not bad_word_indices([w["w"] for w in tw])):
+        # Songtext hat verbotene Woerter und der Song ist nicht englisch (z. B. K-Pop/J-Pop/Deutschrap mit
+        # englischen Stellen) -> zusaetzlich gezielt auf Englisch abhoeren und BEIDE Ergebnisse nehmen
         try:
-            tw = list(transcribe_words(path, progress, hot, lang="en"))
-            hit = bad_word_indices([w["w"] for w in tw])
+            passes.append(list(transcribe_words(path, progress, hot, lang="en")))
         except Exception:
             _log.debug("ignoriert", exc_info=True)
-    for k, w in enumerate(tw):
-        if k in hit:
-            hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["w"]))
+    for tw in passes:
+        hit = bad_word_indices([w["w"] for w in tw])
+        for k, w in enumerate(tw):
+            if k in hit:
+                hits.append((max(0.0, w["s"] - 0.06), w["e"] + 0.06, w["w"]))
     # Absicherung: Woerter, die laut Songtext an einer Stelle gesungen werden, die Erkennung aber verpasst hat
     for k, (t0, line) in enumerate(synced):
         t1 = synced[k + 1][0] if k + 1 < len(synced) else t0 + 4.0

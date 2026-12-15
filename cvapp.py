@@ -1023,9 +1023,25 @@ class App(tk.Tk):
             dout = sd.query_devices(sd.default.device[1])["name"]
         except Exception:
             _log.debug("ignoriert", exc_info=True)
-        self.mic_var.set(pick(c.get("mic"), ins, [(dmic[:25], "MME"), (dmic[:25],)]))
-        self.out_var.set(pick(c.get("out"), outs, [("CABLE Input", "MME"), ("CABLE Input",)]))
-        self.mon_var.set(pick(c.get("mon"), ["(aus)"] + outs, [(dout[:25], "MME"), (dout[:25],)]))
+        # Mikro: DEINE Wahl bleibt gespeichert (mic_pref) – auch wenn das Headset mal fehlt oder Windows es umbenennt.
+        # Nie automatisch ein virtuelles Geraet (z. B. „CABLE Output“) als Mikro nehmen.
+        self.mic_pref = c.get("mic_pref") or c.get("mic") or ""
+        self._mic_missing = None
+        real_ins = [l for l in ins if not core.is_virtual_device(l)]
+        found = core.match_device(self.mic_pref, ins)
+        if found:
+            self.mic_var.set(found)
+        else:
+            dm = "" if core.is_virtual_device(dmic) else dmic
+            self.mic_var.set(pick(None, real_ins or ins, [(dm[:25], "MME"), (dm[:25],), ("MME",)]) if dm or real_ins
+                             else "")
+            if self.mic_pref:
+                self._mic_missing = self.mic_pref
+        self.out_var.set(core.match_device(c.get("out"), outs)
+                         or pick(None, outs, [("CABLE Input", "MME"), ("CABLE Input",)]))
+        mon = c.get("mon")
+        self.mon_var.set("(aus)" if mon == "(aus)" else core.match_device(mon, outs)
+                         or pick(None, ["(aus)"] + outs, [(dout[:25], "MME"), (dout[:25],)]))
         if "roblox" not in self.profiles and "music" in c:   # alte Einstellungen uebernehmen
             b = c.get("boost", 0)
             self.profiles["roblox"] = dict(music=c.get("music", 100), boost=2 if b is True else int(b or 0),
@@ -1106,7 +1122,7 @@ class App(tk.Tk):
     def _save(self):
         prof = dict(self.profiles)
         prof[self.target.get()] = self._collect_profile()
-        cfg = dict(ui3=True, ui4=True, mic=self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
+        cfg = dict(ui3=True, ui4=True, mic=self.mic_var.get(), mic_pref=getattr(self, "mic_pref", "") or self.mic_var.get(), out=self.out_var.get(), mon=self.mon_var.get(),
                    mon_vol=self.vol_mon.get(), duck_lvl=self.vol_duck.get(), sfx_vol=self.vol_sfx.get(),
                    app_vol=self.vol_app.get(), dc_vol=self.vol_dc.get(), dc_on=self.engine.dc_on, lc_app=self.lc_app.get(), lc_dc=self.lc_dc.get(), lc_delay=self.lc_delay.get(), lc_mic=self.lc_mic.get(), lc_mic_delay=self.lc_mic_delay.get(), lc_speed=self.lc_speed.get(), lc_mic_mode=self.lc_mic_mode.get(), ptt_on=self.ptt_on.get(), ptt_key=self.ptt_key.get(), xfade=self.xfade.get(), overlay=self.overlay_on.get(), remote=self.remote_on.get(),
                    ov_widgets=self.cfg.get("ov_widgets"), keys=self.cfg.get("keys", {}), game_detect=self.game_detect.get(), normalize=self.norm.get(), dc_status=self.dc_status.get(), dc_appid=self.dc_appid.get().strip(), stats=getattr(self, "stats", {}), game_auto=self.game_auto.get(),
@@ -4320,7 +4336,7 @@ class App(tk.Tk):
         self.lbl(r, "Mikrofon", 8, muted=True, bg=T["panel"]).pack(anchor="w")
         cb = ttk.Combobox(r, textvariable=self.mic_var, values=[l for l, _ in self.ins], state="readonly")
         cb.pack(fill="x", pady=(2, 8), ipady=2)
-        cb.bind("<<ComboboxSelected>>", lambda e: self._restart_engine())
+        cb.bind("<<ComboboxSelected>>", self._mic_chosen)
         self.lbl(top, "PEGEL  (grün = gut · gelb = laut · rot = zu laut)", 8, bold=True, muted=True,
                  bg=T["panel"]).pack(anchor="w")
         self.mic_meter = tk.Canvas(top, height=16, bg=T["card"], highlightthickness=0)
@@ -5324,8 +5340,17 @@ class App(tk.Tk):
             r = self.setting_row(box, txt, desc, last=i == 2)
             cb = ttk.Combobox(r, textvariable=var, values=vals, state="readonly", width=38)
             cb.pack()
-            cb.bind("<<ComboboxSelected>>", lambda e: (self._save(), self._restart_engine() if self.engine.running else None))
+            if var is self.mic_var:
+                cb.bind("<<ComboboxSelected>>", self._mic_chosen)
+            else:
+                cb.bind("<<ComboboxSelected>>", lambda e: (self._save(), self._restart_engine() if self.engine.running else None))
         box = self.section(col, "Probleme?")
+        r = self.setting_row(box, "🔌 Kabel testen", "Prüft, ob der Ton von CleanVC bei „CABLE Output“ ankommt "
+                             "(das ist das Mikro für Roblox/Discord). Du hörst kurz einen Piep.")
+        self.btn(r, "Testen", self.cable_test, small=True).pack()
+        r = self.setting_row(box, "🔄 Geräte neu suchen", "Headset neu angesteckt? Dann hier klicken. Dein gewähltes Mikro "
+                             "bleibt gespeichert und wird automatisch wieder genommen, sobald es da ist.")
+        self.btn(r, "Suchen", self.rescan_devices, small=True).pack()
         r = self.setting_row(box, "Stabiler Modus", "Gegen Knacksen, Stottern und Aussetzer. Etwas mehr Verzögerung.", last=True)
         self.switch(r, self.stable, lambda: (setattr(self.engine, "stable", self.stable.get()), self._restart_engine())).pack()
 
@@ -6401,7 +6426,73 @@ class App(tk.Tk):
         for l, i in pool:
             if l == label:
                 return i
+        m = core.match_device(label, [l for l, _ in pool])
+        for l, i in pool:
+            if l == m:
+                return i
         return None
+
+    def _mic_chosen(self, *_):
+        """Du hast selbst ein Mikro gewaehlt -> das ist ab jetzt fest."""
+        self.mic_pref = self.mic_var.get()
+        self._mic_missing = None
+        self._save()
+        self._restart_engine()
+
+    def rescan_devices(self, quiet=False):
+        """Neu angesteckte Geraete finden (z. B. Headset) – Audio wird dafuer kurz neu gestartet."""
+        was = self.engine.running
+        if was:
+            self.engine.stop()
+        core.refresh_devices()
+        self.ins, self.outs = list_devices() if sd else ([], [])
+        labels = [l for l, _ in self.ins]
+        found = core.match_device(getattr(self, "mic_pref", ""), labels)
+        if found:
+            self.mic_var.set(found)
+            self._mic_missing = None
+        o = core.match_device(self.out_var.get(), [l for l, _ in self.outs])
+        if o:
+            self.out_var.set(o)
+        if was:
+            self.toggle_engine(quiet=True)
+        if not quiet:
+            self.status_txt.set("🔄 Geräte neu gesucht" + (f" · Mikro: {found.split('  [')[0]}" if found else ""))
+            if self.page == "settings":
+                self._rebuild_keep()
+
+    def _mic_watch(self):
+        """Fehlt dein Mikro, alle 20 s nachsehen, ob es wieder da ist – aber nie mitten in der Musik."""
+        try:
+            if getattr(self, "_mic_missing", None) and not self.player.playing:
+                self.rescan_devices(quiet=True)
+                if not self._mic_missing:
+                    self.status_txt.set("🎙 Dein Mikro ist wieder da ✓")
+        except Exception:
+            _log.debug("Mikro-Ueberwachung", exc_info=True)
+        self.after(20000, self._mic_watch)
+
+    def cable_test(self):
+        """Prueft, ob der Ton von CleanVC bei „CABLE Output“ ankommt."""
+        cab = [(l, i) for l, i in self.ins if "cable output" in l.lower()]
+        if not cab:
+            messagebox.showwarning(APP, "„CABLE Output“ wurde nicht gefunden.\n\nVB-Cable ist nicht installiert oder "
+                                        "in Windows deaktiviert (Systemsteuerung → Sound → Aufnahme → Rechtsklick → "
+                                        "„Deaktivierte Geräte anzeigen“).")
+            return
+        if "cable input" not in self.out_var.get().lower():
+            messagebox.showwarning(APP, f"CleanVC schickt gerade an „{self.out_var.get() or '–'}“.\n\n"
+                                        "Unter „Senden an“ muss „CABLE Input“ stehen – sonst kommt am Kabel nichts an.")
+            return
+        if not self.engine.running:
+            self.toggle_engine(quiet=True)
+        mme = [x for x in cab if "MME" in x[0]] or cab
+        self.status_txt.set("🔌 Teste das Kabel …")
+
+        def work():
+            ok, db, txt = core.cable_selftest(self.engine, mme[0][1])
+            self.hotq.put(("cable_test", (ok, db, txt)))
+        threading.Thread(target=work, daemon=True).start()
 
     def _autostart(self):
         if getattr(self, "_warm", None) and self._warm.is_alive():
@@ -6409,6 +6500,15 @@ class App(tk.Tk):
             return
         if sd and not self.engine.running and self._dev_index(self.out_var.get(), self.outs) is not None:
             self.toggle_engine(quiet=True)
+        if getattr(self.engine, "mic_error", ""):
+            self.status_txt.set("🎙 Mikro konnte nicht geöffnet werden – Einstellungen → Verbindung → anderes Mikro wählen "
+                                "oder „Geräte neu suchen“.")
+        elif getattr(self, "_mic_missing", None):
+            self.status_txt.set(f"🎙 Dein Mikro „{self._mic_missing.split('  [')[0]}“ fehlt gerade – Headset angesteckt? "
+                                "Es wird automatisch wieder genommen, sobald es da ist.")
+        if not getattr(self, "_mic_watch_on", False):
+            self._mic_watch_on = True
+            self.after(20000, self._mic_watch)
 
     def toggle_engine(self, quiet=False):
         if self.engine.running:
@@ -7821,6 +7921,25 @@ class App(tk.Tk):
             self.prev_track()
         elif cmd == "status":
             self.status_txt.set(arg)
+        elif cmd == "cable_test":
+            ok, db, txt = arg
+            lvl = f"\n\n(Pegel am Kabel: {db:.0f} dB)" if db is not None else ""
+            if ok:
+                self.status_txt.set("🔌 Kabel funktioniert ✓")
+                messagebox.showinfo(APP, txt + lvl + "\n\nWenn Roblox/Discord trotzdem nichts hören:\n"
+                                    "• Dort als Mikrofon „CABLE Output“ wählen (nicht „Standard“).\n"
+                                    "• Roblox: Einstellungen → Mikrofon-Gerät; danach Roblox neu starten.\n"
+                                    "• Discord: Sprachaktivierung-Empfindlichkeit runter oder auf Push-to-Talk.")
+            else:
+                self.status_txt.set("🔌 Kabel-Test: kein Ton angekommen")
+                messagebox.showwarning(APP, txt + lvl + "\n\nSo behebst du das meistens:\n"
+                                       "1. Windows-Sound (mmsys.cpl) → Aufnahme → „CABLE Output“: aktiviert? nicht stumm? "
+                                       "Pegel auf 100?\n"
+                                       "2. Dort Eigenschaften → Erweitert: 48000 Hz einstellen, Haken bei „Exklusiver Modus“ "
+                                       "beide raus.\n"
+                                       "3. Windows-Einstellungen → Datenschutz → Mikrofon: Zugriff für Apps erlauben.\n"
+                                       "4. PC neu starten (VB-Cable braucht das nach der Installation).\n"
+                                       "5. Danach hier nochmal „Testen“.")
         elif cmd == "loaded":
             self.status_txt.set("")
         elif cmd == "rec_done":

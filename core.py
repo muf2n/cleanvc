@@ -66,7 +66,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.5.0"
+VERSION = "4.5.1"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -2656,12 +2656,18 @@ class Engine:
         self.stop()
         lat = "high" if self.stable else "low"
         bs = 1024 if self.stable else BLOCK
+        self.mic_error = ""
         try:
             if mic is not None:
-                s = sd.InputStream(device=mic, channels=1, samplerate=SR, blocksize=bs,
-                                   dtype="float32", latency=lat, callback=self._mic_cb)
-                s.start()
-                self.streams.append(s)
+                # Mikro darf die Musik nie blockieren: klappt es nicht, laeuft der Rest trotzdem
+                try:
+                    s = sd.InputStream(device=mic, channels=1, samplerate=SR, blocksize=bs,
+                                       dtype="float32", latency=lat, callback=self._mic_cb)
+                    s.start()
+                    self.streams.append(s)
+                except Exception as e:
+                    self.mic_error = str(e) or type(e).__name__
+                    _log.warning("Mikro %s konnte nicht geoeffnet werden: %s", mic, e)
             self.out_ch = min(2, sd.query_devices(out)["max_output_channels"])
             s = sd.OutputStream(device=out, channels=self.out_ch, samplerate=SR, blocksize=bs,
                                 dtype="float32", latency=lat, callback=self._out_cb)
@@ -2830,6 +2836,82 @@ class Engine:
 # ───────────────────────────────── GUI ─────────────────────────────────
 
 BG, PANEL, FG, ACC, MUTED = "#15161c", "#1f2129", "#e8e8ee", "#7c5cff", "#8a8ca0"
+
+
+_VIRTUAL = ("cable", "vb-audio", "voicemeeter", "virtual", "stereomix", "stereo mix", "wave link", "steam streaming")
+
+
+def is_virtual_device(label):
+    """Virtuelles Geraet (VB-Cable, Voicemeeter, Stereomix …) – nie automatisch als Mikro nehmen."""
+    lo = (label or "").lower()
+    return any(v in lo for v in _VIRTUAL)
+
+
+def device_key(label):
+    """Geraetename ohne API und ohne die wechselnde Windows-Nummer („Mikrofon (2- USB Audio)“ = „Mikrofon (USB Audio)“).
+    MME schneidet Namen nach 31 Zeichen ab -> nur die ersten 28 Zeichen vergleichen."""
+    name = re.sub(r"\s*\[[^\]]*\]\s*$", "", label or "")
+    name = re.sub(r"\(\s*\d+\s*-\s*", "(", name)
+    name = re.sub(r"^\s*\d+\s*-\s*", "", name)
+    return re.sub(r"\s+", " ", name).strip().lower()[:28]
+
+
+def device_api(label):
+    m = re.search(r"\[([^\]]*)\]\s*$", label or "")
+    return m.group(1) if m else ""
+
+
+def match_device(saved, labels, prefer_api="MME"):
+    """Findet das gespeicherte Geraet wieder, auch wenn Windows Nummer oder Reihenfolge geaendert hat. Sonst None."""
+    if not saved:
+        return None
+    if saved in labels:
+        return saved
+    key, api = device_key(saved), device_api(saved)
+    same = [l for l in labels if device_key(l) == key]
+    if not same:
+        return None
+    for want in (api, prefer_api):
+        for l in same:
+            if device_api(l) == want:
+                return l
+    return same[0]
+
+
+def refresh_devices():
+    """Geraeteliste neu einlesen (neu angestecktes Headset). Nur aufrufen, wenn KEIN Stream laeuft."""
+    try:
+        sd._terminate()
+        sd._initialize()
+    except Exception:
+        _log.debug("Geraete neu einlesen fehlgeschlagen", exc_info=True)
+
+
+def cable_selftest(engine, cable_out_index, secs=1.2):
+    """Prueft, ob Ton, den CleanVC in „CABLE Input“ schickt, bei „CABLE Output“ (= Mikro fuer Roblox/Discord) ankommt.
+    Rueckgabe: (ok, pegel_dB, text)."""
+    if not engine.running:
+        return False, None, "CleanVC-Audio läuft nicht (oben auf ▶ Starten)."
+    t = np.arange(int(SR * secs)) / SR
+    tone = (0.25 * np.sin(2 * np.pi * 880 * t)).astype(np.float32)
+    rec = []
+    try:
+        ch = max(1, min(2, sd.query_devices(cable_out_index)["max_input_channels"]))
+
+        def cb(indata, frames, ti, status):
+            rec.append(indata[:, 0].copy())
+        with sd.InputStream(device=cable_out_index, channels=ch, samplerate=SR, dtype="float32", callback=cb):
+            time.sleep(0.15)
+            engine.sfx.play_array(tone, key="cabletest", exclusive=False)
+            time.sleep(secs + 0.35)
+    except Exception as e:
+        return False, None, f"„CABLE Output“ lässt sich nicht öffnen: {e}"
+    x = np.concatenate(rec) if rec else np.zeros(1, np.float32)
+    rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) if x.size else 0.0
+    db = 20 * np.log10(max(rms, 1e-9))
+    if db > -45:
+        return True, db, "Der Ton kommt am Kabel an ✓ – Roblox/Discord müssen als Mikrofon „CABLE Output“ benutzen."
+    return False, db, "Am Kabel kommt nichts an."
 
 
 def list_devices():

@@ -1150,6 +1150,8 @@ class App(tk.Tk):
                    page=self.page, tray_close=self.tray_close.get(), tray_hint=self.cfg.get("tray_hint", False))
         if i18n and self.cfg.get("lang") in i18n.LANGS:
             cfg["lang"] = self.cfg["lang"]          # 🌐 nur eine bewusst gewaehlte Sprache speichern
+        if self.cfg.get("versions_checked_v1"):
+            cfg["versions_checked_v1"] = True
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=1)
@@ -2033,9 +2035,10 @@ class App(tk.Tk):
         rc = RoundBox.make(page, T["panel"], radius=16, pad=6)          # ✨ Empfehlungen (online)
         rc.pack(fill="x", pady=(0, 12))
         self.lbl(rc, "✨  Ähnliche Songs entdecken", 10, bold=True, bg=T["panel"]).pack(side="left", padx=(10, 8))
-        self.lbl(rc, "passend zum ausgewählten oder laufenden Song · Empfehlungen kommen von Deezer (Internet)", 8,
-                 muted=True, bg=T["panel"]).pack(side="left")
         self.btn(rc, "✨ Vorschläge zeigen", self.recs_dialog, small=True, bg=T["card"]).pack(side="right", padx=4)
+        self.btn(rc, "🔁 Originale holen", self.fix_versions_dialog, small=True, bg=T["card"]).pack(side="right", padx=4)
+        self.lbl(rc, "passend zum ausgewählten oder laufenden Song · Empfehlungen kommen von Deezer (Internet)", 8,
+                 muted=True, bg=T["panel"]).pack(side="left")    # nach den Knoepfen packen -> wird gekuerzt, nicht die Knoepfe
         # Playlisten-Reiter
         self.chip_row = tk.Frame(page, bg=T["bg"])
         self.chip_row.pack(fill="x", pady=(0, 10))
@@ -6506,6 +6509,7 @@ class App(tk.Tk):
         elif getattr(self, "_mic_missing", None):
             self.status_txt.set(f"🎙 Dein Mikro „{self._mic_missing.split('  [')[0]}“ fehlt gerade – Headset angesteckt? "
                                 "Es wird automatisch wieder genommen, sobald es da ist.")
+        self.after(4000, self._auto_version_check)
         if not getattr(self, "_mic_watch_on", False):
             self._mic_watch_on = True
             self.after(20000, self._mic_watch)
@@ -6769,6 +6773,152 @@ class App(tk.Tk):
             if len(jobs) > 1:
                 self.hotq.put(("status", f"✔ Fertig: {ok} von {len(jobs)} geladen"))
         threading.Thread(target=work, daemon=True).start()
+
+    # ───────────── Falsche Versionen (KI, Cover, Sped-up, Clean …) durch Originale ersetzen ─────────────
+    def find_wrong_versions(self):
+        """Geladene Songs, deren Titel nach KI/Cover/Clean-Version usw. aussieht. Rueckgabe: [(quelle, grund)]."""
+        out, seen = [], set()
+        ytd = os.path.normcase(os.path.abspath(core.YT_DIR))
+        for p in self.playlist:
+            src = (self.checks.get(p) or {}).get("source") or p
+            if src in seen or src in getattr(self, "_fixing", set()):
+                continue
+            seen.add(src)
+            if os.path.normcase(os.path.abspath(os.path.dirname(src))) != ytd:
+                continue                       # nur Songs, die CleanVC selbst geladen hat
+            title = core.song_source(src).get("title") or os.path.splitext(os.path.basename(src))[0]
+            why = core.wrong_version_reason(title)
+            if why:
+                out.append((src, why))
+        return out
+
+    def fix_versions_dialog(self, auto=False):
+        items = self.find_wrong_versions()
+        if not items:
+            if not auto:
+                messagebox.showinfo(APP, "Alles gut – keine KI-, Cover-, Sped-up- oder Clean-Versionen gefunden.\n\n"
+                                         "(Erkannt wird das am Titel. Klingt ein Song trotzdem falsch: Rechtsklick → "
+                                         "löschen und neu laden – CleanVC sucht jetzt automatisch das Original.)")
+            return
+        T = self.T
+        win = tk.Toplevel(self, bg=T["bg"])
+        win.title("Originale holen")
+        win.geometry("640x520")
+        win.transient(self)
+        self.lbl(win, f"🔁 {len(items)} Songs sind wohl nicht das Original", 13, bold=True, bg=T["bg"]).pack(
+            anchor="w", padx=16, pady=(14, 2))
+        self.lbl(win, "CleanVC lädt für die markierten Songs die Original-Version neu und ersetzt sie in allen Playlisten. "
+                      "Zensierte Kopien werden danach automatisch neu zensiert. Die alten Dateien werden gelöscht.",
+                 9, muted=True, wraplength=600, justify="left", bg=T["bg"]).pack(anchor="w", padx=16, pady=(0, 8))
+        box = tk.Frame(win, bg=T["panel"])
+        box.pack(fill="both", expand=True, padx=16)
+        cv = tk.Canvas(box, bg=T["panel"], highlightthickness=0)
+        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
+        inner = tk.Frame(cv, bg=T["panel"])
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        vars_ = []
+        for src, why in items:
+            v = tk.BooleanVar(value=True)
+            vars_.append((v, src))
+            name = os.path.splitext(os.path.basename(src))[0][:60]
+            tk.Checkbutton(inner, text=f"{name}   ·   {why}", variable=v, bg=T["panel"], fg=T["fg"],
+                           selectcolor=T["card"], activebackground=T["panel"], activeforeground=T["fg"],
+                           anchor="w", font=(FONT, 9), bd=0, highlightthickness=0).pack(fill="x", anchor="w", padx=8, pady=2)
+        bar = tk.Frame(win, bg=T["bg"])
+        bar.pack(fill="x", padx=16, pady=12)
+
+        def go():
+            chosen = [src for v, src in vars_ if v.get()]
+            win.destroy()
+            if chosen:
+                self._fix_versions(chosen)
+        self.btn(bar, f"🔁 Originale holen", go, accent=True).pack(side="right")
+        self.btn(bar, "Später", win.destroy).pack(side="right", padx=8)
+
+    def _fix_versions(self, srcs):
+        self._fixing = getattr(self, "_fixing", set()) | set(srcs)
+
+        def work():
+            ok = 0
+            for n, src in enumerate(srcs, 1):
+                pre = f"🔁 [{n}/{len(srcs)}] "
+                info = core.song_source(src)
+                title = info.get("title") or os.path.splitext(os.path.basename(src))[0]
+                q = info.get("query") or core.original_query(title)
+                try:
+                    if not q:
+                        raise RuntimeError("kein Suchbegriff")
+                    path, new_title = yt_to_mp3(q, lambda t: self.hotq.put(("status", pre + t)))
+                    if core.wrong_version_reason(new_title):
+                        try:
+                            os.remove(path)
+                        except Exception:
+                            _log.debug("ignoriert", exc_info=True)
+                        raise RuntimeError("kein Original auf YouTube gefunden")
+                    self.hotq.put(("version_fixed", (src, path, new_title)))
+                    ok += 1
+                except Exception as e:
+                    self.hotq.put(("version_fix_failed", src))
+                    self.hotq.put(("status", pre + f"✖ {title[:40]}: {str(e)[:80]}"))
+            self.hotq.put(("status", f"🔁 Fertig: {ok} von {len(srcs)} Songs durch das Original ersetzt"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_version_fix(self, src, new, title):
+        self._fixing.discard(src)
+        old = [src] + [o for o, ck in self.checks.items() if ck.get("censored") and ck.get("source") == src]
+        had_censored = len(old) > 1
+        cur = self.playlist[self.current] if 0 <= self.current < len(self.playlist) else None
+        sel = self.playlist[self.sel] if 0 <= self.sel < len(self.playlist) else None
+
+        def swap(lst):
+            idx = [i for i, p in enumerate(lst) if p in old]
+            if not idx:
+                return lst
+            res = [p for p in lst if p not in old]
+            res.insert(sum(1 for i in range(idx[0]) if lst[i] not in old), new)
+            return res
+        self.playlist[:] = swap(self.playlist)
+        for name in list(self.playlists):
+            self.playlists[name] = swap(self.playlists[name])
+        self.favorites = swap(self.favorites)
+        self.current = (self.playlist.index(new) if cur in old else
+                        self.playlist.index(cur) if cur in self.playlist else -1)
+        self.sel = (self.playlist.index(new) if sel in old else
+                    self.playlist.index(sel) if sel in self.playlist else -1)
+        playing_old = cur in old and self.player.playing
+        for p in old:
+            self.checks.pop(p, None)
+            self.trims.pop(p, None)
+            self.player.cache.pop(p, None)
+            if p != cur or not playing_old:
+                try:
+                    if os.path.exists(p):
+                        os.remove(p)
+                except Exception:
+                    _log.debug("alte Datei nicht geloescht", exc_info=True)
+        self._save_checks()
+        self._render_songs()
+        self._save()
+        self._queue_check(new)
+        if had_censored:
+            self._queue_censor(new)
+        self.status_txt.set("🔁 Original geladen: " + title[:60])
+
+    def _auto_version_check(self):
+        """Einmalig nach dem Update: falsche Versionen finden und anbieten, sie zu ersetzen."""
+        if self.cfg.get("versions_checked_v1"):
+            return
+        self.cfg["versions_checked_v1"] = True
+        self._save()
+        try:
+            if self.find_wrong_versions():
+                self.fix_versions_dialog(auto=True)
+        except Exception:
+            _log.debug("Versionspruefung", exc_info=True)
 
     def batch_dialog(self):
         T = self.T
@@ -7921,6 +8071,10 @@ class App(tk.Tk):
             self.prev_track()
         elif cmd == "status":
             self.status_txt.set(arg)
+        elif cmd == "version_fixed":
+            self._apply_version_fix(*arg)
+        elif cmd == "version_fix_failed":
+            getattr(self, "_fixing", set()).discard(arg)
         elif cmd == "cable_test":
             ok, db, txt = arg
             lvl = f"\n\n(Pegel am Kabel: {db:.0f} dB)" if db is not None else ""

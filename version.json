@@ -1,17 +1,17 @@
 {
- "version": "4.5.1",
- "notes": "🎙 Dein gewähltes Mikro bleibt fest – auch wenn Windows es umbenennt oder das Headset kurz fehlt (wird automatisch wieder genommen). Nie mehr „CABLE Output“ als eigenes Mikro. · 🔌 Neu: Einstellungen → Verbindung → „Kabel testen“ und „Geräte neu suchen“.",
+ "version": "4.5.2",
+ "notes": "🔁 KI-, Cover-, Sped-up-, Nightcore- und Clean-Versionen werden erkannt und durch das Original ersetzt (in allen Playlisten, zensierte Kopien werden neu zensiert). Nach dem Update fragt CleanVC einmal nach – später unter Musik → „🔁 Originale holen“.",
  "files": {
   "cleanvc.py": "3571064b61944266fb997d51f259a6fc95b231190747741711ae931a7e62dc09",
-  "cvapp.py": "fc8a0e37527bfa17d7d2423a9e1e8246b5a99bbd6c8142e41706931d403dd9b1",
+  "cvapp.py": "28902ff97978159f9d8abe9fadaac6d09dda671e9d9ad5dd004055b4d980fae1",
   "cvlog.py": "1cd5c05addda1b2963a8c852ac54dd48718370dcd036d7419e067bc2afcb7d85",
   "diagnose.py": "dd410be1d93b0d5e084be304b10f59a1019bc6a2f063a2987de8c000f40583bb",
-  "core.py": "00cfe0042d792824eebfec3eb06d726735168c62dd765bdf8851dbbcb46a4961",
+  "core.py": "7d9745dc2ce67e13cc892d29d64ad8c4755f5ae208d287853251dc63006403f5",
   "extras.py": "f2e5f3f94ec542903ebb2ec1cf5208a273e7502d0df9f14fb292c6ad492e1594",
   "stats.py": "43c516eeda8db4cfad919976dfab30faafb5b59af52bd9e05c386200b0e92f91",
   "assistant.py": "c899f45742f366ee314f5acf2555408abd172306558ff59ef8f787ec7820b16b",
   "i18n.py": "eeaa2c49b6f7486957dad3bad3a6194c73e11a8b569792c4aff64d3aef5abc41",
-  "translations_en.json": "c2304c1824e8bbe8a3f5a91c74b73155f5fe70307dcc4b4dbf962357523dbaef",
+  "translations_en.json": "e136e29a87bab7b6f1858169e9b80ebbd4790ac4ab59322453246311af62f0c2",
   "requirements.txt": "ed6904b3f609d5a244d96569db3f9e786c3ec9671559ad4c501f7bab451e0b39",
   "badwords.json": "d88e349bce2af350ba7f3c0b04b589bdf81cccdda395b3692c9f1f635c8d6281"
  }

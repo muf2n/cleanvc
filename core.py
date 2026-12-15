@@ -66,7 +66,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.5.1"
+VERSION = "4.5.2"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -241,6 +241,70 @@ _BAD_VERSION = [
 ]
 
 
+# Eindeutig „falsche“ Versionen (fuer das automatische Ersetzen bereits geladener Songs).
+# Remix/Live/Acoustic fehlen absichtlich: die koennen gewollt sein.
+_WRONG_VERSION = [
+    (r"\b(?:ai|a\.i\.)\b", "KI-Version"), (r"\b(?:suno|udio)\b", "KI-Version"), (r"\bcover\b", "Cover"),
+    (r"sped\s*up|speed\s*up|\bspedup\b", "Sped-up"), (r"\bslowed\b", "Slowed"), (r"\bnightcore\b", "Nightcore"),
+    (r"\b8d\b", "8D-Audio"), (r"\bkaraoke\b", "Karaoke"), (r"\binstrumental\b", "Instrumental"),
+    (r"\breaction\b", "Reaction-Video"), (r"\b\d+\s*(?:hour|hours|stunden?)\b", "Stunden-Version"),
+    (r"bass\s*boost", "Bass-Boost"), (r"\breverb\b", "Reverb-Edit"), (r"\blo-?fi\b", "Lofi-Version"),
+    (r"\bmashup\b", "Mashup"), (r"fan\s*made", "Fan-Version"), (r"\bparody\b", "Parodie"),
+    (r"\b(?:clean(?:\s*version)?|radio\s*edit|radio\s*version|censored|zensiert)\b", "Clean-Version"),
+]
+
+
+def wrong_version_reason(title):
+    """Warum ein geladener Song (nach Titel) wohl NICHT das Original ist – oder "" wenn alles passt."""
+    t = (title or "").lower()
+    for pat, why in _WRONG_VERSION:
+        if re.search(pat, t):
+            return why
+    return ""
+
+
+def original_query(title):
+    """Suchbegriff fuer das Original aus einem Titel wie „Believer (AI Cover) sped up“ -> „Believer“."""
+    q = title or ""
+    junk = "|".join(p for p, _ in _WRONG_VERSION)
+    q = re.sub(r"[\(\[][^\)\]]*(?:" + junk + r")[^\)\]]*[\)\]]", " ", q, flags=re.I)
+    q = re.sub(junk, " ", q, flags=re.I)
+    q = re.sub(r"\b(?:version|edit|by|feat\.?|ft\.?)\s*$", " ", q, flags=re.I)
+    q = _clean_title(re.sub(r"\s+\d+$", "", q))           # „Titel 2“ (doppelter Dateiname)
+    q = re.sub(r"[|•·]+", " ", q)
+    return re.sub(r"\s+", " ", q).strip(" -_|")
+
+
+def _sources_file():
+    return os.path.join(YT_DIR, "_quellen.json")
+
+
+def record_source(path, query, info):
+    """Merkt sich, wonach gesucht wurde und was geladen wurde (fuer spaeteres „Original holen“)."""
+    try:
+        f = _sources_file()
+        data = {}
+        if os.path.exists(f):
+            with open(f, encoding="utf-8") as fh:
+                data = json.load(fh) or {}
+        data[os.path.basename(path)] = dict(query=query if not re.match(r"https?://", query or "") else "",
+                                            title=info.get("title") or "", channel=info.get("channel") or
+                                            info.get("uploader") or "", id=info.get("id") or "",
+                                            duration=info.get("duration") or 0)
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+    except Exception:
+        _log.debug("Quelle merken fehlgeschlagen", exc_info=True)
+
+
+def song_source(path):
+    try:
+        with open(_sources_file(), encoding="utf-8") as fh:
+            return (json.load(fh) or {}).get(os.path.basename(path)) or {}
+    except Exception:
+        return {}
+
+
 def pick_best_version(entries, query, want_clean=False, duration=None):
     """Waehlt aus YouTube-Suchergebnissen die passendste ORIGINAL-Version.
     entries: Liste von dicts (title, channel/uploader, duration, url/id, view_count). Rueckgabe: Eintrag oder None."""
@@ -344,6 +408,7 @@ def _find_clean_version(q, js=None):
 
 def yt_to_mp3(url, progress):
     """Laedt die Tonspur eines YouTube-Videos und speichert sie als MP3. Rueckgabe: (pfad, titel)."""
+    query = url
     import subprocess
     import importlib
     try:
@@ -414,6 +479,7 @@ def yt_to_mp3(url, progress):
         _log.debug("ignoriert", exc_info=True)
     if info.get("thumbnail"):
         save_cover_from_url(dst, info["thumbnail"])  # YouTube-Vorschaubild als Cover
+    record_source(dst, query, info)
     return dst, title
 
 

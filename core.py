@@ -66,7 +66,7 @@ except Exception:
 
 _log = logging.getLogger("cleanvc.core")
 
-VERSION = "4.4.2"
+VERSION = "4.5.0"
 UPDATE_URL = "https://raw.githubusercontent.com/muf2n/cleanvc/main/"
 SR = 48000
 BLOCK = 512
@@ -423,6 +423,9 @@ HOT_BY_LANG = {}        # Whisper-Sprachcode -> Woerter, auf die die Spracherken
 _WHISPER_CODE = {"nb": ("no", "nn"), "fil": ("tl",), "hr": ("hr", "sr", "bs"), "ms": ("ms",), "id": ("id",)}
 
 
+_EXTRA_PHRASES = []    # Flueche aus mehreren Woertern („putang ina“, „kos omak“) aus badwords.json
+
+
 def _load_badwords():
     words, nospace, names = [], [], []
     try:
@@ -435,7 +438,7 @@ def _load_badwords():
             if not isinstance(d, dict):
                 continue
             ok_w, ok_n = [], []
-            for src, dst in ((d.get("words"), ok_w), (d.get("nospace"), ok_n)):
+            for src, dst in ((d.get("words"), ok_w), (d.get("nospace"), ok_n), (d.get("phrases"), _EXTRA_PHRASES)):
                 for x in src if isinstance(src, list) else ():
                     try:
                         if isinstance(x, str) and x:
@@ -458,15 +461,25 @@ def _load_badwords():
 
 
 _EXTRA_WORDS, _EXTRA_NOSPACE, _EXTRA_NAMES = _load_badwords()
-BAD_RE = re.compile(r"\b(?:" + "|".join(BAD_WORDS + [w for ws in LANG_WORDS.values() for w in ws] + _EXTRA_WORDS) + r")",
-                    re.I)
+# Mit badwords.json ersetzen deren (gruendlich gepruefte) Listen die kleinen eingebauten Sprachlisten oben
+_USE_BUILTIN = not (_EXTRA_WORDS or _EXTRA_NOSPACE)
+# (die en/de-Listen dort enthalten auch BAD_WORDS, nur gruendlicher; ein paar kurze Woerter, die in kleineren Sprachen
+#  harmlos sind – schwed. „fick“ = bekam, rum. „cum“ = wie –, bleiben fuer deutsche/englische Musik trotzdem drin)
+_PRIORITY_WORDS = [r"fick\b", r"slut\b", r"cum\b", r"fick(?:e|st|t)\b"]
+_ALL_WORDS = ((BAD_WORDS + [w for ws in LANG_WORDS.values() for w in ws]) if _USE_BUILTIN else _PRIORITY_WORDS) \
+    + _EXTRA_WORDS
+BAD_RE = re.compile(r"\b(?:" + "|".join(p for p in _ALL_WORDS if " " not in p) + r")", re.I)
+# Muster mit Leerzeichen treffen nie ein einzelnes Wort -> werden ueber mehrere Woerter hinweg gesucht
+_SWEAR_PHRASES = [p.replace(" ", r"\s+") for p in _ALL_WORDS if " " in p] + _EXTRA_PHRASES
+SWEAR_PHRASE_RE = re.compile(r"(?<!\w)(?:" + "|".join(_SWEAR_PHRASES) + r")", re.I) if _SWEAR_PHRASES else None
 # kurze Woerter, die MIT Akzent etwas Harmloses heissen (vietn. „cụm“, „tít“, „hòe“, türk. „küt“) -> nicht gefaltet pruefen
 _NOFOLD = frozenset(("cum", "tit", "tits", "hoe", "hoes", "sex", "lean", "dick", "dicks", "cock", "cocks", "kut"))
-NOSPACE_RE = re.compile(r"(?:" + "|".join([w for ws in NOSPACE_WORDS.values() for w in ws] + _EXTRA_NOSPACE) + r")")
+_NOSPACE_ALL = ([w for ws in NOSPACE_WORDS.values() for w in ws] if _USE_BUILTIN else []) + _EXTRA_NOSPACE
+NOSPACE_RE = re.compile(r"(?:" + "|".join(_NOSPACE_ALL) + r")" if _NOSPACE_ALL else r"(?!x)x")   # leer = trifft nie
 FILTER_LANGUAGES = ("Englisch", "Deutsch", "Türkisch") + tuple(k for k in LANG_WORDS if "(" not in k and k != "Türkisch") \
     + tuple(NOSPACE_WORDS)
 if _EXTRA_NAMES:
-    FILTER_LANGUAGES = tuple(dict.fromkeys(list(FILTER_LANGUAGES) + _EXTRA_NAMES))
+    FILTER_LANGUAGES = tuple(dict.fromkeys(["Englisch", "Deutsch"] + _EXTRA_NAMES))
 
 
 def hot_for(lang, extra=(), limit=40):
@@ -687,6 +700,8 @@ def is_bad_word(w):
             folded = v != w and v != low
             if any(not (folded and m.group(0).lower() in _NOFOLD) for m in BAD_RE.finditer(v)):
                 return True
+            if SWEAR_PHRASE_RE is not None and SWEAR_PHRASE_RE.search(v):   # z. B. „bull\s?shit“ als ein Wort
+                return True
             if ROBLOX_RULES and _RBX_RE.search(v):
                 return True
             if custom_re is not None and custom_re.search(word_key(v)):
@@ -734,7 +749,7 @@ def bad_word_indices(words):
     for m in NOSPACE_RE.finditer(text):
         out.update(i for i, (a, b) in enumerate(pos) if a < m.end() and b > m.start())
     custom_phrase_re, allow_phrase_re = _CUSTOM_PHRASE_RE, _ALLOW_PHRASE_RE   # EINMAL lesen (Thread-sicher)
-    for a, b, _ in _phrase_hits(words, [custom_phrase_re]):
+    for a, b, _ in _phrase_hits(words, [custom_phrase_re, SWEAR_PHRASE_RE]):
         out.update(range(a, b + 1))
     if ROBLOX_RULES:
         for a, last, txt in _phrase_hits(words, [_RBX_PHRASE_RE]):
@@ -787,7 +802,8 @@ def lyric_bad_words(text, roblox=None):
     text = text or ""
     f = fold_word(text)
     custom_re, custom_phrase_re = _CUSTOM_RE, _CUSTOM_PHRASE_RE   # EINMAL lesen (Thread-sicher)
-    swear = (_rx_words(BAD_RE, text) | {m.group(0) for m in NOSPACE_RE.finditer(text)} | _rx_words(custom_re, f) | _rx_words(custom_phrase_re, f)
+    swear = (_rx_words(BAD_RE, text) | {m.group(0) for m in NOSPACE_RE.finditer(text)}
+             | _rx_words(SWEAR_PHRASE_RE, text.lower()) | _rx_words(SWEAR_PHRASE_RE, f) | _rx_words(custom_re, f) | _rx_words(custom_phrase_re, f)
              | _rx_words(custom_re, f.translate(_LEET)))   # eigene Woerter wie „a$$“ (Schluessel „ass“)
     if SENS == "streng":
         swear |= _rx_words(_STRICT_RE, f)
@@ -3213,7 +3229,7 @@ def transcribe_words(path, progress, hot=(), lang=None):
             _log.debug("Spracherkennung (Sprache) fehlgeschlagen", exc_info=True)
     if lang:
         kw["language"] = lang
-    hot = hot_for(lang, hot)
+    hot = hot_for(lang, hot, limit=30)
     if hot:
         kw["hotwords"] = " ".join(hot)
     if first:

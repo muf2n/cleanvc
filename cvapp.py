@@ -1147,7 +1147,7 @@ class App(tk.Tk):
                                  treble=self.mic_treble.get(), gate=self.mic_gate.get(),
                                  ns=self.mic_ns.get(), ns_amt=self.mic_ns_amt.get()),
                    mic_profiles=getattr(self, "mic_profiles", {}),
-                   page=self.page, tray_close=self.tray_close.get(), tray_hint=self.cfg.get("tray_hint", False))
+                   page=self.page, tray_close=self.tray_close.get(), tray_v2=True, tray_hint=self.cfg.get("tray_hint", False))
         if i18n and self.cfg.get("lang") in i18n.LANGS:
             cfg["lang"] = self.cfg["lang"]          # 🌐 nur eine bewusst gewaehlte Sprache speichern
         if self.cfg.get("versions_checked_v1"):
@@ -7388,7 +7388,8 @@ class App(tk.Tk):
         self.tray = None
         self._tray_last_note = 0.0
         self._really_quit = False
-        self.tray_close = tk.BooleanVar(value=bool(self.cfg.get("tray_close", False)))
+        # ✕ = im Hintergrund weiterlaufen (Standard ab 4.5.3, einmalig fuer alle eingeschaltet)
+        self.tray_close = tk.BooleanVar(value=bool(self.cfg.get("tray_close", True)) if self.cfg.get("tray_v2") else True)
         self.status_txt.trace_add("write", lambda *a: self._act_push(self.status_txt.get()))
         self.after(900, self._tray_start)
 
@@ -7703,7 +7704,20 @@ class App(tk.Tk):
         try:
             import pystray
         except Exception:
-            return                                         # Paket fehlt -> kein Symbol, still
+            # Paket fehlt (z. B. nach Update ohne Neuinstallation) -> im Hintergrund nachinstallieren
+            if not getattr(self, "_tray_pip_tried", False):
+                self._tray_pip_tried = True
+
+                def inst():
+                    try:
+                        core._pip("pystray")
+                        import importlib
+                        importlib.invalidate_caches()
+                        self.hotq.put(("tray_retry", None))
+                    except Exception:
+                        _log.info("pystray konnte nicht installiert werden", exc_info=True)
+                threading.Thread(target=inst, daemon=True).start()
+            return
         try:
             items = []
             for a in self._tray_actions():
@@ -7749,9 +7763,12 @@ class App(tk.Tk):
 
     def _tray_hide(self):
         """Schließen-Knopf: bei Einstellung "in die Taskleiste" nur verstecken. True = versteckt."""
-        if not (self.tray_close.get() and getattr(self, "tray", None) is not None):
+        if not self.tray_close.get():
             return False
         self._save()
+        if getattr(self, "tray", None) is None:
+            self.iconify()            # kein Symbol neben der Uhr moeglich -> wenigstens minimiert weiterlaufen
+            return True
         self.withdraw()
         if not self.cfg.get("tray_hint"):
             self.cfg["tray_hint"] = True
@@ -8075,6 +8092,8 @@ class App(tk.Tk):
             self._apply_version_fix(*arg)
         elif cmd == "version_fix_failed":
             getattr(self, "_fixing", set()).discard(arg)
+        elif cmd == "tray_retry":
+            self._tray_start()
         elif cmd == "cable_test":
             ok, db, txt = arg
             lvl = f"\n\n(Pegel am Kabel: {db:.0f} dB)" if db is not None else ""

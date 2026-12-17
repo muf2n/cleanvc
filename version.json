@@ -1,12 +1,12 @@
 {
- "version": "4.5.2",
- "notes": "🔁 KI-, Cover-, Sped-up-, Nightcore- und Clean-Versionen werden erkannt und durch das Original ersetzt (in allen Playlisten, zensierte Kopien werden neu zensiert). Nach dem Update fragt CleanVC einmal nach – später unter Musik → „🔁 Originale holen“.",
+ "version": "4.5.3",
+ "notes": "✕ schließt CleanVC nicht mehr, sondern lässt es im Hintergrund weiterlaufen (Symbol unten rechts neben der Uhr; Rechtsklick → Beenden). Abschalten: Einstellungen → Extras.",
  "files": {
   "cleanvc.py": "3571064b61944266fb997d51f259a6fc95b231190747741711ae931a7e62dc09",
-  "cvapp.py": "28902ff97978159f9d8abe9fadaac6d09dda671e9d9ad5dd004055b4d980fae1",
+  "cvapp.py": "d7c27b21941d34e18efe1a3944683af47a7afc66171a30b599d1640bf86d561d",
   "cvlog.py": "1cd5c05addda1b2963a8c852ac54dd48718370dcd036d7419e067bc2afcb7d85",
   "diagnose.py": "dd410be1d93b0d5e084be304b10f59a1019bc6a2f063a2987de8c000f40583bb",
-  "core.py": "7d9745dc2ce67e13cc892d29d64ad8c4755f5ae208d287853251dc63006403f5",
+  "core.py": "1f81fef0701bb0e2ee25afe50093b6228110462fb9af565eee1f30547bdb7178",
   "extras.py": "f2e5f3f94ec542903ebb2ec1cf5208a273e7502d0df9f14fb292c6ad492e1594",
   "stats.py": "43c516eeda8db4cfad919976dfab30faafb5b59af52bd9e05c386200b0e92f91",
   "assistant.py": "c899f45742f366ee314f5acf2555408abd172306558ff59ef8f787ec7820b16b",
